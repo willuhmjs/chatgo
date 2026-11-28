@@ -10,8 +10,10 @@ package apichat
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"chatgo/internal/api/httpx"
 	"chatgo/internal/store"
@@ -23,6 +25,10 @@ const (
 	maxImportChats = 200  // per request
 	maxImportMsgs  = 2000 // per chat
 	maxImportChars = 512 << 10
+	// maxImportBody is the request-body cap for /api/chats/import. Foreign
+	// exports routinely exceed the 1 MiB JSON default, so this route gets a
+	// dedicated (still bounded) allowance — mirrored in httpx.CapJSONBody.
+	maxImportBody = 8 << 20
 )
 
 // importedConv is one parsed conversation.
@@ -64,8 +70,12 @@ func (d *Deps) handleImportChats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var raw json.RawMessage
-	if err := httpx.Decode(r, &raw); err != nil {
-		httpx.ErrorJSON(w, http.StatusBadRequest, "invalid JSON body")
+	// Dedicated cap (not httpx.Decode's 1 MiB default): whole-account exports
+	// legitimately exceed it; CapJSONBody admits this path up to maxImportBody.
+	body := http.MaxBytesReader(w, r.Body, maxImportBody)
+	defer body.Close()
+	if err := json.NewDecoder(body).Decode(&raw); err != nil {
+		httpx.ErrorJSON(w, http.StatusBadRequest, "invalid JSON body (limit 8 MiB)")
 		return
 	}
 	convs := parseImport(raw)
@@ -101,10 +111,14 @@ func (d *Deps) handleImportChats(w http.ResponseWriter, r *http.Request) {
 				ChatID:    c.ID,
 				Role:      t.role,
 				ParentID:  prev,
-				Content:   t.content,
+				Content:   clampImportContent(t.content),
 				CreatedAt: t.at,
 			}
 			if err := d.Store.Messages.Append(r.Context(), m); err != nil {
+				if errors.Is(err, store.ErrContentTooLong) {
+					httpx.ErrorJSON(w, http.StatusBadRequest, "imported message exceeds 64 KiB limit")
+					return
+				}
 				d.fail(w, r, err)
 				return
 			}
@@ -124,6 +138,22 @@ func (d *Deps) handleImportChats(w http.ResponseWriter, r *http.Request) {
 		"messages": totalMsgs,
 		"ids":      ids,
 	})
+}
+
+// clampImportContent trims a turn to store.MaxContentLen (the Append limit)
+// at a valid UTF-8 boundary, keeping the import all-or-nothing-ish instead of
+// failing mid-conversation on one over-long message. The "…" flags the trim
+// for the reader.
+func clampImportContent(s string) string {
+	if len(s) <= store.MaxContentLen {
+		return s
+	}
+	const marker = "…"
+	cut := store.MaxContentLen - len(marker)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + marker
 }
 
 // --- parsing ----------------------------------------------------------------

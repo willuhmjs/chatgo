@@ -133,8 +133,8 @@ func TestSPAGuardServesShellToSession(t *testing.T) {
 func TestSPAGuardPublicPathsStayOpen(t *testing.T) {
 	e := newSPATestEnv(t)
 	// Login page itself (guard target — gating it would loop), register,
-	// AG-2's first-run wizard, and the public shared-chat route.
-	for _, p := range []string{"/login", "/register", "/welcome", "/s/3nJ0C3tToken"} {
+	// AG-2's first-run wizard, and the public shared-chat / shared-note routes.
+	for _, p := range []string{"/login", "/register", "/welcome", "/s/3nJ0C3tToken", "/n/4nN0t3Token"} {
 		e.wantShell(t, http.MethodGet, p, "")
 	}
 }

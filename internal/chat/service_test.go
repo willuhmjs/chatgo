@@ -289,6 +289,40 @@ func TestSendHappyFlow(t *testing.T) {
 	}
 }
 
+func TestStopBeforeFirstTokenPersistsNothing(t *testing.T) {
+	fc := &fakeClient{chunks: sayChunks("never")}
+	hold := make(chan struct{})
+	fc.hold = hold
+	svc, st, chatID := newEnv(t, fc, 4096, "p1:m1")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	ch, err := svc.Send(ctx, "u1", chatID, providers.ChatMessage{Content: "Hi"}, SendOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev := <-ch; ev.Type != EventMeta {
+		t.Fatalf("first event = %s, want meta", ev.Type)
+	}
+	cancel() // user hits stop before the first token
+	collect(t, ch)
+	close(hold)
+
+	msgs, err := st.Messages.List(context.Background(), chatID, 500, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || msgs[0].Role != "user" {
+		t.Fatalf("persisted after empty stop = %+v, want only the user row", msgs)
+	}
+	c, err := st.Chats.Get(context.Background(), chatID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.LeafID != msgs[0].ID {
+		t.Fatalf("leaf = %q, want user row %q", c.LeafID, msgs[0].ID)
+	}
+}
+
 func TestSendOwnershipNoExistenceLeak(t *testing.T) {
 	fc := &fakeClient{chunks: append(sayChunks("x"), stopChunk(1, 1))}
 	svc, st, chatID := newEnv(t, fc, 4096, "")

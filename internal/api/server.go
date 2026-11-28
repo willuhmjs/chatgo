@@ -255,13 +255,14 @@ func spaHandler(a *auth.Auth) http.HandlerFunc {
 // session: /login is the guard's own redirect target (gating it would loop),
 // /register is the open/approve signup page, /welcome is AG-2's first-run
 // wizard (session bootstrap routes anonymous users there while
-// /api/auth/status reports first_run) and /s/{token} is the public shared-
-// chat page — it reaches this fallback like any client route (no dedicated
-// mux entry) and the SPA fetches its token via public /api/share.
+// /api/auth/status reports first_run), /s/{token} is the public shared-chat
+// page and /n/{token} the public shared-note page — both reach this fallback
+// like any client route (no dedicated mux entry) and the SPA fetches its
+// token via public /api/share.
 func isPublicShellPath(p string) bool {
 	switch p {
 	case "/login", "/register", "/welcome":
 		return true
 	}
-	return strings.HasPrefix(p, "/s/")
+	return strings.HasPrefix(p, "/s/") || strings.HasPrefix(p, "/n/")
 }

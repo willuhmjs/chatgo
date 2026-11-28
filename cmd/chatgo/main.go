@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -26,7 +27,16 @@ import (
 // version is overridable via -ldflags "-X main.version=…".
 var version = "dev"
 
+// defaultMemLimit backs the <128 MiB promise on hosts that don't set
+// GOMEMLIMIT (bare go run, hand-run binaries): the GC works toward a 100 MiB
+// soft cap instead of doubling the heap freely. An explicit GOMEMLIMIT env
+// always wins (the runtime applies it at startup; we don't overwrite it).
+const defaultMemLimit = 100 << 20
+
 func main() {
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(defaultMemLimit)
+	}
 	flag.Parse()
 	if err := run(); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Error("fatal", "err", err)

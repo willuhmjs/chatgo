@@ -231,14 +231,38 @@ func TestAPI_RegenerateParamParse(t *testing.T) {
 		t.Errorf("bad regen stream:\n%s", body)
 	}
 
-	// No from param → From == "" (regenerate latest).
+	// No from param + empty body → "regenerate latest": the handler anchors on
+	// the current leaf assistant itself (previously this appended an empty
+	// user turn). Re-seed an exchange first (the failed regen above truncated
+	// the chat).
 	f2 := &fakeStream{}
 	useFakeStream(t, f2)
-	if rec := apiServe(t, d, alice, "POST", "/api/chats/"+c.ID+"/regenerate", map[string]any{}); rec.Code != http.StatusOK {
-		t.Fatalf("regen latest: %d", rec.Code)
+	if rec := apiServe(t, d, alice, "POST", "/api/chats/"+c.ID+"/regenerate", map[string]any{}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("regen latest on empty chat: %d, want 400", rec.Code)
 	}
-	if f2.gotOpts.From != "" {
-		t.Errorf("From = %q, want empty", f2.gotOpts.From)
+	u2 := &store.Message{ChatID: c.ID, Role: "user", Content: "again"}
+	if err := s.Messages.Append(t.Context(), u2); err != nil {
+		t.Fatal(err)
+	}
+	a2 := &store.Message{ChatID: c.ID, Role: "assistant", ParentID: u2.ID, Content: "old"}
+	if err := s.Messages.Append(t.Context(), a2); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Chats.SetLeaf(t.Context(), c.ID, a2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rec := apiServe(t, d, alice, "POST", "/api/chats/"+c.ID+"/regenerate", map[string]any{}); rec.Code != http.StatusOK {
+		t.Fatalf("regen latest: %d %s", rec.Code, rec.Body.String())
+	}
+	if f2.gotOpts.From != a2.ID {
+		t.Errorf("From = %q, want leaf %q", f2.gotOpts.From, a2.ID)
+	}
+	// The user prompt must survive (empty rows are the bug this guards).
+	left, _ := s.Messages.List(t.Context(), c.ID, 50, "")
+	for _, x := range left {
+		if x.Role == "user" && x.Content == "" {
+			t.Fatal("empty user row persisted by regen-latest")
+		}
 	}
 }
 

@@ -70,10 +70,19 @@
   }
 
   let models = $state<api.ModelEntry[]>([]);
+  let modelsLoaded = $state(false);
   let prompt = $state('');
   let providerId = $state('');
   let size = $state('1024');
   let count = $state('1');
+
+  // Gate the happy-fail path: with models visible but none image-capable,
+  // every Generate click is a guaranteed server-side error — say so up front
+  // instead (server auto-pick has nothing to pick). Unknown/failed model
+  // lists must NOT trigger this: the server's own error stays honest there.
+  const noImageModel = $derived(
+    modelsLoaded && models.length > 0 && !pages.hasImageModels(models),
+  );
 
   let generating = $state(false);
   let genError = $state('');
@@ -252,6 +261,8 @@
       models = await api.listModels();
     } catch {
       models = []; // no models → provider select stays "Auto" only
+    } finally {
+      modelsLoaded = true;
     }
     try {
       history = await pages.listImages();
@@ -324,6 +335,21 @@
           }}
         ></textarea>
 
+        {#if noImageModel}
+          <div
+            class="mt-2 flex items-start gap-2 rounded-xl border p-2.5 text-xs leading-relaxed"
+            style="border-color:var(--border); color:var(--muted)"
+            role="status"
+          >
+            <CircleAlert size={14} style="flex:none; margin-top:1px; color:var(--danger)" />
+            <span>
+              None of the configured models looks image-capable, so generation will fail. Ask an
+              admin to point a provider at an image endpoint (e.g. a <code>dall-e</code>/<code>flux</code>
+              model), then pick its provider below.
+            </span>
+          </div>
+        {/if}
+
         <div class="mt-3 flex flex-wrap items-end gap-x-4 gap-y-3">
           <div class="w-36">
             <Select label="Provider" bind:value={providerId} options={providerOptions} disabled={generating} />
@@ -360,7 +386,12 @@
             {#if generating}
               <Button variant="outline" size="md" onclick={cancel}><Ban size={14} /> Abort</Button>
             {/if}
-            <Button variant="primary" size="md" disabled={!prompt.trim() || generating} onclick={() => void generate()}>
+            <Button
+              variant="primary"
+              size="md"
+              disabled={!prompt.trim() || generating || noImageModel}
+              onclick={() => void generate()}
+            >
               {#if generating}
                 <LoaderCircle size={15} class="animate-spin" /> Generating…
               {:else}

@@ -104,7 +104,7 @@
   /** Light refetch (no loading phase): tree truth after subtree deletes. */
   async function resync(): Promise<void> {
     try {
-      const ms = await api.listMessages(id, undefined, 500);
+      const ms = await api.listMessagesPath(id);
       if (id) {
         messages = ms.map((m) => ({ ...m }));
         setLeafFromList(messages);
@@ -157,7 +157,9 @@
         if (seq === loadSeq && (err as api.ApiError)?.status === 404) ratingsOk = false;
       });
     try {
-      const [c, ms] = await Promise.all([api.getChat(id), api.listMessages(id, undefined, 500)]);
+      // view=path: the server walks the active branch, so a chat whose total
+      // rows (sibling versions included) exceed a linear page loads whole.
+      const [c, ms] = await Promise.all([api.getChat(id), api.listMessagesPath(id)]);
       if (seq !== loadSeq) return;
       chat = c;
       messages = ms.map((m) => ({ ...m }));

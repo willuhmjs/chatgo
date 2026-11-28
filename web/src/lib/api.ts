@@ -384,6 +384,16 @@ export const listMessages = (chatID: string, before?: string, limit = 200) => {
 };
 
 /**
+ * GET /api/chats/{id}/messages?view=path — the chat's ACTIVE BRANCH root→leaf
+ * (server-side parent walk). The linear page can cut a branch-heavy chat's
+ * ancestors off once total rows exceed the limit (the client-side chain walk
+ * then silently truncates); this read can't. Fallback-free: the server
+ * degrades to the linear newest-N itself for legacy rows without parents.
+ */
+export const listMessagesPath = (chatID: string, limit = 1000) =>
+  req<Message[]>('GET', `/api/chats/${encodeURIComponent(chatID)}/messages?view=path&limit=${limit}`);
+
+/**
  * POST /api/chats/{id}/branch {message_id} → {leaf_id} — move the chat's active
  * branch to the version named by message_id, landing on that version's newest
  * continuation. Returns the new leaf so the caller recomputes the visible path
@@ -401,7 +411,7 @@ export const switchBranch = (chatID: string, messageID: string) =>
 export async function uploadFile(file: File, chatId?: string): Promise<FileMeta> {
   const fd = new FormData();
   fd.append('file', file);
-  const url = chatId ? `/api/files?chat=${encodeURIComponent(chatId)}` : '/api/files';
+  const url = chatId ? `/api/files?chat_id=${encodeURIComponent(chatId)}` : '/api/files';
   const res = await fetch(url, { method: 'POST', body: fd });
   if (!res.ok) throw await errorFrom(res);
   return (await res.json()) as FileMeta;

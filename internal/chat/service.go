@@ -682,6 +682,13 @@ streamLoop:
 		e := streamErr
 		am.Error = &e
 	}
+	// A stop before the first token leaves nothing behind: persisting an empty
+	// "stream canceled" row only resurfaces as a bogus failed-generation line
+	// on reload (the client already dropped its placeholder). Skip Append AND
+	// SetLeaf so the branch returns to its pre-turn state.
+	if am.Content == "" && am.SourcesJSON == "" && usage == nil && streamErr == "stream canceled" {
+		return
+	}
 	if err := s.Store.Messages.Append(pctx, am); err != nil {
 		slog.Error("chat: persist assistant message failed", "chat_id", chatID, "error", err)
 	} else if err := s.Store.Chats.SetLeaf(pctx, chatID, assistantID); err != nil {

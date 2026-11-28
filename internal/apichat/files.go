@@ -4,11 +4,13 @@
 package apichat
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 
@@ -21,6 +23,7 @@ import (
 func registerFiles(mux *http.ServeMux, d *Deps) {
 	mux.HandleFunc("POST /api/files", d.handleFileUpload)
 	mux.HandleFunc("GET /api/files", d.handleFileList)
+	mux.HandleFunc("GET /files/{id}/thumb", d.handleFileThumb)
 	mux.HandleFunc("GET /files/{id}/{name}", d.handleFileGet)
 }
 
@@ -153,6 +156,35 @@ func (d *Deps) handleFileGet(w http.ResponseWriter, r *http.Request) {
 	if f.Size > 0 {
 		w.Header().Set("Content-Length", strconv.FormatInt(f.Size, 10))
 	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, rc)
+}
+
+// handleFileThumb serves the pre-generated 512px .thumb.jpg (see
+// files/images.go) so gallery grids never pull original multi-MB bytes.
+// 404 when the row isn't the caller's image or no thumb was generated
+// (non-image formats) — the client falls back to the original URL.
+func (d *Deps) handleFileThumb(w http.ResponseWriter, r *http.Request) {
+	u, ok := d.requireUser(w, r)
+	if !ok {
+		return
+	}
+	f, err := d.Files.Get(r.Context(), r.PathValue("id"))
+	if err != nil || f.UserID != u.ID {
+		httpx.ErrorJSON(w, http.StatusNotFound, "not found")
+		return
+	}
+	rc, err := d.Files.GetThumb(f)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("files: thumb open failed", "id", f.ID, "err", err)
+		}
+		httpx.ErrorJSON(w, http.StatusNotFound, "not found")
+		return
+	}
+	defer rc.Close()
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, rc)
 }

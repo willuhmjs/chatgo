@@ -196,7 +196,20 @@
             onclick={() => openFile(f)}
           >
             {#if isImageFile(f)}
-              <img src={thumbURL(f)} alt={f.name} class="w-full" loading="lazy" decoding="async" />
+              <img
+                src={thumbURL(f)}
+                alt={f.name}
+                class="w-full"
+                loading="lazy"
+                decoding="async"
+                onerror={(e) => {
+                  const t = e.currentTarget as HTMLImageElement;
+                  if (t.dataset.fb !== '1') {
+                    t.dataset.fb = '1';
+                    t.src = f.url; // no thumb on this server build/format
+                  }
+                }}
+              />
               <p class="truncate px-2.5 py-1.5 text-xs text-[var(--muted)]">{f.name}</p>
             {:else}
               <div class="flex items-center gap-3 px-3 py-3.5">

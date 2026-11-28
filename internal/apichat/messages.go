@@ -80,6 +80,11 @@ func toMessageJSON(m *store.Message) *messageJSON {
 // handleListMessages returns one page of a chat's history. The page is the
 // newest `limit` rows before ?before= (rowid cursor), returned chronologically
 // (store.Messages.List already reverses); bare JSON array per api.ts.
+// ?view=path returns the ACTIVE BRANCH (root→leaf via parent walk, newest
+// `limit` kept) instead of the linear newest-N — the read that keeps
+// branch-heavy conversations intact when total rows exceed the page (a plain
+// page can cut the leaf's ancestors off, silently truncating the visible
+// conversation).
 func (d *Deps) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	u, ok := d.requireUser(w, r)
 	if !ok {
@@ -94,7 +99,21 @@ func (d *Deps) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 {
 		limit = v
 	}
-	msgs, err := d.Store.Messages.List(r.Context(), c.ID, limit, r.URL.Query().Get("before"))
+	var msgs []*store.Message
+	if r.URL.Query().Get("view") == "path" {
+		if limit > 1000 {
+			limit = 1000 // walk ceiling (store.maxBranchDepth)
+		}
+		msgs, err = d.Store.Messages.CurrentPath(r.Context(), c.ID, c.LeafID, limit)
+		// Degenerate walk (legacy rows without parent links stop the chain
+		// beside unlinked history, or a truncated flow left the leaf chain
+		// detached): serve the linear page instead so nothing vanishes.
+		if err == nil && len(msgs) > 0 && len(msgs) < limit && msgs[0].ParentID != "" {
+			msgs, err = d.Store.Messages.List(r.Context(), c.ID, limit, "")
+		}
+	} else {
+		msgs, err = d.Store.Messages.List(r.Context(), c.ID, limit, r.URL.Query().Get("before"))
+	}
 	if err != nil {
 		d.fail(w, r, err)
 		return
@@ -247,6 +266,24 @@ func (d *Deps) handleRegenerate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		d.fail(w, r, err)
 		return
+	}
+	// Without a from-anchor and with no replacement content, "regenerate the
+	// latest answer": anchor on the current leaf ASSISTANT row itself (the
+	// client's default regenerate mode). DeleteFrom drops just that answer,
+	// the prompt replays the user turn that produced it, and the replacement
+	// lands in its place. Previously this degraded to a plain append and
+	// persisted an empty user turn.
+	if from == "" && body.Content == "" && len(images) == 0 {
+		if c.LeafID == "" {
+			httpx.ErrorJSON(w, http.StatusBadRequest, "content or from required")
+			return
+		}
+		leaf, lerr := d.Store.Messages.Get(r.Context(), c.ID, c.LeafID)
+		if lerr != nil || leaf.Role != "assistant" {
+			httpx.ErrorJSON(w, http.StatusBadRequest, "content or from required")
+			return
+		}
+		from = leaf.ID
 	}
 	branch := body.Branch || r.URL.Query().Get("branch") == "1"
 

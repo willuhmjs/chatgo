@@ -74,13 +74,13 @@ export function formatBytes(n: number): string {
 }
 
 /**
- * Image thumbnail URL.
- * //INTEGRATION: the backend stores a 512px `<uuid>.thumb` jpeg per image
- * //(internal/files/images.go) but CONTRACTS.md exposes no thumb URL — only
- * //`GET /files/{id}/{name}` for originals. We use the original; swap to a
- * //`/files/{id}/thumb` variant here if the backend ever exposes one.
+ * Image thumbnail URL: the server generates a 512px .thumb.jpg per image and
+ * serves it at GET /files/{id}/thumb (owner-only; 404 when no thumb exists —
+ * non-image formats and undecodable images — callers fall back to the
+ * original URL via <img onerror>).
  */
-export const thumbURL = (f: api.FileMeta) => f.url;
+export const thumbURL = (f: api.FileMeta): string =>
+  f.mime.startsWith('image/') ? `/files/${f.id}/thumb` : f.url;
 
 /** Fetch a capped text preview for a /files URL (maxBytes read, then cancel). */
 export async function fetchTextPreview(url: string, maxBytes = 200_000): Promise<string> {

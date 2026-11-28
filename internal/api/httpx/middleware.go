@@ -55,18 +55,29 @@ func RequestLog(next http.Handler) http.Handler {
 	})
 }
 
-// CapJSONBody limits non-multipart request bodies to maxBytes. Multipart
-// uploads get their 20MB cap at the handler (contract).
+// CapJSONBody limits non-multipart request bodies to maxBytes — unconditionally
+// when Content-Type is absent, so a future raw-body handler can't reintroduce
+// unbounded buffering. Multipart uploads get their 20MB cap at the handler
+// (contract).
 func CapJSONBody(maxBytes int64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if ct := r.Header.Get("Content-Type"); ct != "" && !isMultipart(ct) && r.Body != nil {
-				lim := maxBytes
-				if strings.HasPrefix(r.URL.Path, "/v1/") && lim < 4<<20 {
+			if r.Body == nil || isMultipart(r.Header.Get("Content-Type")) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			lim := maxBytes
+			switch {
+			case strings.HasPrefix(r.URL.Path, "/v1/"):
+				if lim < 4<<20 {
 					lim = 4 << 20 // OpenAI-compat payloads legitimately get big
 				}
-				r.Body = http.MaxBytesReader(w, r.Body, lim)
+			case r.URL.Path == "/api/chats/import":
+				if lim < 8<<20 {
+					lim = 8 << 20 // whole-account exports exceed the JSON default
+				}
 			}
+			r.Body = http.MaxBytesReader(w, r.Body, lim)
 			next.ServeHTTP(w, r)
 		})
 	}

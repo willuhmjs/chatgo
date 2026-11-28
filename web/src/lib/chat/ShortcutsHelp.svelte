@@ -32,13 +32,16 @@
         { keys: ['↑', '↓'], desc: 'Previous / next message to edit' },
         { keys: ['⌘↵'], desc: 'Save & resend — regenerates the rest' },
         { keys: ['Esc'], desc: 'Cancel the edit' },
+        { keys: ['2×click'], desc: 'Double-click your message to edit it' },
       ],
     },
     {
       name: 'Global',
       rows: [
         { keys: ['⌘K'], desc: 'Command palette' },
+        { keys: ['⌘N'], desc: 'New chat' },
         { keys: ['⌘B'], desc: 'Toggle sidebar' },
+        { keys: ['⌥←', '⌥→'], desc: 'Back / forward' },
       ],
     },
   ];

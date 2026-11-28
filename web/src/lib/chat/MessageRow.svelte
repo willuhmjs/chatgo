@@ -146,6 +146,34 @@ import Globe from 'lucide-svelte/icons/globe';
       toast(ok ? 'Copied to clipboard' : 'Copy failed', ok ? 'success' : 'error', 2000),
     );
   }
+
+  // OWUI "copy on select": finishing a text selection INSIDE this answer
+  // copies it — no hover-button round trip. Guards: settled rows only, the
+  // selection must start and end within this row's content, and it must be a
+  // deliberate multi-character drag (clicks and accidental 1-px drags don't
+  // clobber the clipboard).
+  let contentBox = $state<HTMLDivElement | null>(null);
+  function maybeCopyOnSelect(e: MouseEvent): void {
+    if (message.streaming || e.button !== 0) return;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+    const text = sel.toString();
+    if (text.length < 2 || text.length > 20000) return;
+    const range = sel.getRangeAt(0);
+    if (!contentBox?.contains(range.commonAncestorContainer)) return;
+    void copyText(text).then((ok) => {
+      if (ok) toast('Copied', 'success', 1500);
+    });
+  }
+
+  // A stop before the first token used to persist an empty "stream canceled"
+  // row; the server now skips those, but old rows still carry it — render a
+  // quiet "stopped" note instead of a scary failed-generation banner.
+  const canceledEmpty = $derived(
+    !!message.error &&
+      message.error.toLowerCase().includes('cancel') &&
+      !(message.content ?? '').trim(),
+  );
   function startEdit(): void {
     if (oneditopen) oneditopen(message);
   }
@@ -224,14 +252,17 @@ import Globe from 'lucide-svelte/icons/globe';
             disabled={!editText.trim() || busy}
             onclick={saveEdit}>Save &amp; resend</button
           >
-          <button class="rounded-full px-2.5 py-1.5 disabled:opacity-40" style="color:var(--muted)" onclick={() => (editing = false)}>
+          <button class="rounded-full px-2.5 py-1.5 disabled:opacity-40" style="color:var(--muted)" onclick={cancelEdit}>
             Cancel
           </button>
           <span class="ml-auto opacity-70">Resends this turn and regenerates the rest</span>
         </div>
       </div>
     {:else}
-      <div class="bubble" class:pending={message.pending}>
+      <!-- OWUI parity: double-click the bubble to edit in place (the hover
+           bar's edit button stays the keyboard path). -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class="bubble" class:pending={message.pending} ondblclick={() => !busy && startEdit()}>
         <div class="whitespace-pre-wrap">{message.content}</div>
       </div>
     {/if}
@@ -265,7 +296,15 @@ import Globe from 'lucide-svelte/icons/globe';
           <span></span><span></span><span></span>
         </div>
       {:else}
-        <div class="relative" class:clamped={collapsed} style={collapsed ? `max-height:${COLLAPSE_MAX_PX}px` : ''}>
+        <!-- copy-on-select convenience; the copy button stays the a11y path -->
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          class="relative"
+          class:clamped={collapsed}
+          style={collapsed ? `max-height:${COLLAPSE_MAX_PX}px` : ''}
+          bind:this={contentBox}
+          onmouseup={maybeCopyOnSelect}
+        >
           <Markdown src={message.content ?? ''} streaming={!!message.streaming} />
           {#if collapsed}
             <div class="clampfade"></div>
@@ -284,9 +323,9 @@ import Globe from 'lucide-svelte/icons/globe';
 
       {#if message.stopped}
         <p class="mt-1 text-xs" style="color:var(--muted)">Generation stopped.</p>
-      {/if}
-
-      {#if message.error}
+      {:else if canceledEmpty}
+        <p class="mt-1 text-xs" style="color:var(--muted)">Generation stopped.</p>
+      {:else if message.error}
         <div class="errline" role="alert">
           <TriangleAlert size={14} style="color:var(--danger); flex:none" />
           <span class="min-w-0 flex-1 text-xs" style="color:var(--muted)">

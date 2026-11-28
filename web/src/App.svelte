@@ -195,18 +195,29 @@
     return () => window.removeEventListener('chatgo:voice-call', on);
   });
 
-  // ⌘B — collapse sidebar (desktop) / toggle drawer (mobile); Esc closes drawer
+  // ⌘B — collapse sidebar (desktop) / toggle drawer (mobile); Esc closes drawer.
+  // ⌘N — new chat (OWUI parity); Alt+←/→ — SPA back/forward.
   $effect(() => {
     const offB = onShortcut('mod+b', () => {
       if (bare) return;
       if (isMobile) mobileOpen = !mobileOpen;
       else toggleCollapse();
     });
+    const offN = onShortcut('mod+n', () => {
+      if (bare) return;
+      mobileOpen = false;
+      navigate('/');
+    });
+    const offBack = onShortcut('alt+arrowleft', () => window.history.back());
+    const offFwd = onShortcut('alt+arrowright', () => window.history.forward());
     const offEsc = onShortcut('escape', () => {
       if (mobileOpen) mobileOpen = false;
     });
     return () => {
       offB();
+      offN();
+      offBack();
+      offFwd();
       offEsc();
     };
   });
