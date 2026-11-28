@@ -533,7 +533,6 @@ import Globe from 'lucide-svelte/icons/globe';
   .timechip {
     font-size: 10px;
     color: var(--muted, #a8a8a8);
-    opacity: 0;
     transition: opacity 120ms ease;
   }
   .tokcount {
@@ -541,18 +540,16 @@ import Globe from 'lucide-svelte/icons/globe';
     font-size: 10px;
     color: var(--muted, #a8a8a8);
     font-variant-numeric: tabular-nums;
-    opacity: 0;
     transition: opacity 120ms ease;
   }
 
-  /* action bar below assistant text: hidden until the row is hovered or a
-     control inside it takes focus (OWUI group-hover reveal) */
+  /* action bar below assistant text — visible by default so touch (which has
+     no hover state) can reach it; hover devices hide until reveal below */
   .acts {
     display: flex;
     align-items: center;
     gap: 2px;
     margin-top: 4px;
-    opacity: 0;
     transition: opacity 120ms ease;
   }
 
@@ -575,18 +572,28 @@ import Globe from 'lucide-svelte/icons/globe';
     display: flex;
     align-items: center;
     gap: 2px;
-    opacity: 0;
     transition: opacity 120ms ease;
   }
-  .group:hover .acts,
-  .group:hover .timechip,
-  .group:hover .tokcount,
-  .acts:focus-within,
-  .group:hover .hoverbar,
-  .hoverbar:focus-within {
-    opacity: 1;
+  /* hover-capable pointers only: fade-until-reveal is a mouse affordance —
+     touch keeps everything at opacity 1 (no hover state ever arrives) */
+  @media (hover: hover) {
+    .acts,
+    .hoverbar,
+    .timechip,
+    .tokcount {
+      opacity: 0;
+    }
+    .group:hover .acts,
+    .group:hover .timechip,
+    .group:hover .tokcount,
+    .acts:focus-within,
+    .group:hover .hoverbar,
+    .hoverbar:focus-within {
+      opacity: 1;
+    }
   }
-  /* a message the user already rated keeps its bar visible (quiet signal) */
+  /* a message the user already rated keeps its bar visible (quiet signal);
+     beats the hover-media opacity:0 on specificity, works on both pointers */
   .acts.rated {
     opacity: 1;
   }
@@ -612,12 +619,16 @@ import Globe from 'lucide-svelte/icons/globe';
   .clamped {
     overflow: hidden;
   }
-  /* block caret while tokens land (ChatGPT/OWUI "still writing" signal) */
+  /* streaming caret pinned to the content box's bottom-left: absolute so it
+     never adds a line of its own (in-flow it wrapped below the last text
+     line). Blinks in place at the text start-bottom; no jitter as tokens
+     land (the content div is the position:relative anchor). */
   .caret {
-    display: inline-block;
+    position: absolute;
+    left: 0;
+    bottom: -2px;
     width: 0.45em;
     height: 1.05em;
-    margin-top: -0.15em;
     border-radius: 1px;
     background: var(--accent, #6366f1);
     animation: caret-blink 1s steps(2, start) infinite;

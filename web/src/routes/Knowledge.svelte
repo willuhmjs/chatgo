@@ -420,7 +420,7 @@
                           <span class="hidden shrink-0 text-xs text-[var(--muted)] lg:inline">{fmtDate(f.created_at)}</span>
                           <button
                             type="button"
-                            class="shrink-0 rounded-md p-1.5 text-[var(--faint)] opacity-0 transition-colors hover:bg-[var(--fill-hover)] hover:text-[var(--danger)] focus-visible:opacity-100 group-hover:opacity-100"
+                            class="rowdel shrink-0 rounded-md p-1.5 text-[var(--faint)] transition-colors hover:bg-[var(--fill-hover)] hover:text-[var(--danger)]"
                             aria-label={`Delete ${f.name}`}
                             onclick={() => void removeFile(c.id, f)}
                           >
@@ -728,6 +728,25 @@
   .file-btn:focus-visible {
     outline: 2px solid color-mix(in srgb, var(--indigo) 55%, transparent);
     outline-offset: 1px;
+  }
+
+  /* row delete: hide-until-hover only on hover-capable pointers — touch
+     devices get a permanently visible button (utilities can't live here,
+     hence the class replacing opacity-0/group-hover:*) */
+  .rowdel {
+    opacity: 1;
+  }
+  .rowdel:focus-visible {
+    opacity: 1;
+  }
+  @media (hover: hover) {
+    .rowdel {
+      opacity: 0;
+    }
+    .group:hover .rowdel,
+    .group .rowdel:focus-visible {
+      opacity: 1;
+    }
   }
 
   .chev {

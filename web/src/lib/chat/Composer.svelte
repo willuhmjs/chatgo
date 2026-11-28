@@ -126,6 +126,10 @@
   // whole-window file drag overlay
   let dropHint = $state(false);
   let dragDepth = 0;
+  // instance death flag: in-flight uploads must not mutate/toast after the
+  // component is gone (api.uploadFile hides its XHR; we can't abort, so the
+  // results are silently dropped instead)
+  let dead = false;
   // Web-search pill is sticky: once you turn it on it stays on for the next
   // message, chat switch and page reload until you turn it off again.
   let searchOn = $state(lsGet(LS_KEYS.composerSearch) === '1');
@@ -173,6 +177,54 @@
       offHelp2();
       window.removeEventListener('chatgo:focus-composer', offReqFocus);
       window.removeEventListener('chatgo:composer-fill', onFill);
+    };
+  });
+
+  // ---------- per-chat draft persistence (OWUI chat-input-{chatId} parity) --
+  // sessionStorage survives reloads inside the tab. ChatView remounts the
+  // Composer per route ({#key id}), so mount-hydration alone covers chat
+  // switches. Home ('/') runs its own pill — the '__new' fallback key only
+  // matters if this component ever mounts chatless; that draft is then shared
+  // across every such instance (acceptable).
+  const DRAFT_MAX = 5000;
+  // svelte-ignore state_referenced_locally — the initial capture is the point:
+  // ChatView's {#key id} remounts the Composer per chat, so one key per mount
+  const draftKey = `chatgo:draft:${chat?.id ?? '__new'}`;
+  let draftBase = '';
+  let draftHydrated = false;
+  let draftTimer: ReturnType<typeof setTimeout> | undefined;
+
+  $effect(() => {
+    // one-shot: a draft must never clobber input typed before hydration lands
+    if (draftHydrated) return;
+    draftHydrated = true;
+    try {
+      const stored = sessionStorage.getItem(draftKey);
+      if (stored) {
+        draftBase = stored;
+        if (!value) value = stored; // hydrate ONLY into an empty textarea
+      }
+    } catch {
+      /* private mode / storage disabled — drafts are best-effort */
+    }
+  });
+
+  // debounced save; over-long drafts are skipped (typing is never blocked)
+  $effect(() => {
+    if (!draftHydrated) return;
+    const v = value;
+    if (draftTimer !== undefined) clearTimeout(draftTimer);
+    draftTimer = setTimeout(() => {
+      draftTimer = undefined;
+      try {
+        if (v && v !== draftBase && v.length <= DRAFT_MAX) sessionStorage.setItem(draftKey, v);
+        else if (!v) sessionStorage.removeItem(draftKey);
+      } catch {
+        /* quota / private mode */
+      }
+    }, 500);
+    return () => {
+      if (draftTimer !== undefined) clearTimeout(draftTimer);
     };
   });
 
@@ -349,6 +401,13 @@
     clearEscArm(); // any send dismisses the Esc arm/hint
     attachments.forEach((a) => URL.revokeObjectURL(a.previewUrl));
     attachments = [];
+    // the sent draft is no longer a draft (immediate, not after the debounce)
+    draftBase = '';
+    try {
+      sessionStorage.removeItem(draftKey);
+    } catch {
+      /* best-effort */
+    }
   }
 
   // ---------- attachments (images upload; text files read inline) ----------
@@ -367,20 +426,24 @@
   }
 
   /** (Re)start the upload for one chip; `att` MUST be the array proxy so the
-   *  mutations propagate. */
+   *  mutations propagate. Late results on a destroyed instance are dropped
+   *  silently (no orphan toasts, no writes into a torn-down proxy). */
   function uploadAtt(att: Attachment): void {
     if (!att.file) return;
     att.status = 'uploading';
     att.progress = 0;
     api
       .uploadFile(att.file, chat?.id, (p) => {
+        if (dead) return;
         att.progress = p;
       })
       .then((meta) => {
+        if (dead) return;
         att.status = 'done';
         att.fileId = meta.id;
       })
       .catch((err: unknown) => {
+        if (dead) return;
         att.status = 'error';
         att.error = String((err as Error)?.message ?? 'upload failed');
         toast(`Upload failed: ${att.error}`, 'error');
@@ -458,14 +521,20 @@
 
   /** Queue row → editor: refill the textarea and restore the image chips.
    *  Restored chips carry no File — the bytes already live server-side, so
-   *  only fileId + label round-trip (never auto-sends). */
+   *  only fileId + label round-trip (never auto-sends). A non-empty composer
+   *  is NEVER clobbered: the queued row keeps waiting. */
   function fillComposer(d: {
     content?: string;
     images?: { file_id: string }[];
     labels?: string[];
   }): void {
+    if (value.trim() || attachments.length) {
+      toast('Composer has unsent text — clear it to restore the queued message', 'error', 3000);
+      return;
+    }
     value = d.content ?? '';
-    (d.images ?? []).forEach((img, k) => {
+    const room = Math.max(0, MAX_IMAGES - attachments.length); // defensive cap
+    (d.images ?? []).slice(0, room).forEach((img, k) => {
       attachments.push({
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         name: d.labels?.[k] || 'image',
@@ -505,15 +574,23 @@
       dragDepth = 0;
       dropHint = false;
     };
+    // an aborted drag (Esc / dropped outside) fires neither drop nor a
+    // matching dragleave on every platform — without this the veil sticks
+    const onDragEnd = () => {
+      dragDepth = 0;
+      dropHint = false;
+    };
     window.addEventListener('dragenter', onEnter);
     window.addEventListener('dragover', onOver);
     window.addEventListener('dragleave', onLeave);
     window.addEventListener('drop', onWinDrop);
+    window.addEventListener('dragend', onDragEnd);
     return () => {
       window.removeEventListener('dragenter', onEnter);
       window.removeEventListener('dragover', onOver);
       window.removeEventListener('dragleave', onLeave);
       window.removeEventListener('drop', onWinDrop);
+      window.removeEventListener('dragend', onDragEnd);
       dragDepth = 0;
       dropHint = false;
     };
@@ -532,6 +609,7 @@
 
   $effect(
     () => () => {
+      dead = true;
       attachments.forEach((a) => URL.revokeObjectURL(a.previewUrl));
       stopMic(true);
       clearEscArm();
@@ -798,7 +876,11 @@
             class:qtarget={dragIdx >= 0 && dragIdx !== i && dropIdx === i}
             role="listitem"
             draggable="true"
-            ondragstart={() => (dragIdx = i)}
+            ondragstart={(e) => {
+              dragIdx = i;
+              // Firefox refuses to start a drag without payload on the bus
+              e.dataTransfer?.setData('text/plain', String(i));
+            }}
             ondragover={(e) => {
               e.preventDefault();
               dropIdx = i;
@@ -1081,6 +1163,11 @@
     outline: 2px dashed color-mix(in srgb, var(--accent, #ffffff) 45%, transparent);
     outline-offset: 2px;
   }
+  /* the pill's :focus-within bg-brighten IS the focus ring — the unlayered
+     global :focus-visible rule must not double-ring the inner textarea */
+  .pill textarea:focus-visible {
+    outline: none;
+  }
   /* temporary chat (OWUI): dashed frame while the mode is on */
   .pill.temp {
     border-style: dashed;
@@ -1196,6 +1283,14 @@
   }
   .attr:hover {
     background: var(--fill-hover, rgb(255 255 255 / 0.065));
+  }
+  /* touch: the ✕/retry need a ~28px+ tap target (pointer:coarse only — the
+     compact desktop padding stays) */
+  @media (pointer: coarse) {
+    .attx,
+    .attr {
+      padding: 0.5rem;
+    }
   }
 
   /* web-search toggle: active state gets a tiny accent dot (§6) */
@@ -1319,7 +1414,9 @@
       color 120ms ease;
   }
   .stopbtn:hover {
-    background: var(--fill-hover, rgb(255 255 255 / 0.065));
+    /* opaque mix — translucent --fill-hover over the composer pill made the
+       button visually vanish on hover */
+    background: color-mix(in srgb, var(--panel-2, #3a3a3a), var(--text) 14%);
     color: var(--accent, #ffffff);
   }
   .stopbtn:disabled {
@@ -1378,6 +1475,9 @@
     height: 0.7rem;
     border-radius: 999px;
     background: #fff;
+    /* the off-state track is light gray in the light theme — hairline keeps
+       the white knob readable there */
+    border: 1px solid rgb(0 0 0 / 0.12);
     box-shadow: 0 1px 2px rgb(0 0 0 / 0.4);
     transition: transform 150ms ease;
   }

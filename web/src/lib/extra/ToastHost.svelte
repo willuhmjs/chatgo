@@ -38,7 +38,7 @@
         </button>
       {/if}
       <button
-        class="shrink-0 rounded-full p-0.5 text-[var(--muted)] transition-colors hover:text-[var(--text)]"
+        class="toast-x shrink-0 rounded-full p-0.5 text-[var(--muted)] transition-colors hover:text-[var(--text)]"
         aria-label="Dismiss notification"
         onclick={() => dismiss(t.id)}
       >

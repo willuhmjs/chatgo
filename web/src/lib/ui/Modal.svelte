@@ -23,6 +23,10 @@
 
   let panel = $state<HTMLDivElement | undefined>();
 
+  // focus trap (mirrors chat/ui/Modal): Tab/Shift+Tab cycle inside the panel
+  const FOCUSABLE =
+    'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+
   function close() {
     open = false;
     onclose?.();
@@ -37,6 +41,24 @@
       if (e.key === 'Escape') {
         e.stopPropagation();
         close();
+      } else if (e.key === 'Tab' && panel) {
+        const els = [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+          (el) => el.offsetParent !== null || el === document.activeElement,
+        );
+        if (!els.length) {
+          e.preventDefault();
+          return;
+        }
+        const first = els[0];
+        const last = els[els.length - 1];
+        const active = document.activeElement;
+        if (e.shiftKey && (active === first || !panel.contains(active))) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && (active === last || !panel.contains(active))) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     // capture so the modal swallows Esc before global shortcuts see it

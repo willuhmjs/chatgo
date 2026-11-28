@@ -108,8 +108,12 @@ func (d *Deps) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		// Degenerate walk (legacy rows without parent links stop the chain
 		// beside unlinked history, or a truncated flow left the leaf chain
 		// detached): serve the linear page instead so nothing vanishes.
+		// Paged because store.List silently clamps limit>500 to 200.
 		if err == nil && len(msgs) > 0 && len(msgs) < limit && msgs[0].ParentID != "" {
-			msgs, err = d.Store.Messages.List(r.Context(), c.ID, limit, "")
+			msgs, err = d.listCapped(r.Context(), c.ID, limit)
+			if err == nil && len(msgs) > limit {
+				msgs = msgs[len(msgs)-limit:] // keep newest (path semantics)
+			}
 		}
 	} else {
 		msgs, err = d.Store.Messages.List(r.Context(), c.ID, limit, r.URL.Query().Get("before"))
@@ -125,6 +129,28 @@ func (d *Deps) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		out = append(out, j)
 	}
 	httpx.JSON(w, http.StatusOK, out)
+}
+
+// listCapped collects the newest `limit` rows of a chat by paging store.List
+// backwards (500/page is List's real ceiling; a larger single limit gets
+// silently clamped to 200), at most two pages. Returned chronological.
+func (d *Deps) listCapped(ctx context.Context, chatID string, limit int) ([]*store.Message, error) {
+	const pageSize = 500
+	var out []*store.Message
+	before := ""
+	for len(out) < limit {
+		want := min(pageSize, limit-len(out))
+		rows, err := d.Store.Messages.List(ctx, chatID, want, before)
+		if err != nil {
+			return nil, err
+		}
+		out = append(rows, out...) // prepend older page (List is chronological ASC)
+		if len(rows) < want || len(out) >= 2*pageSize {
+			break
+		}
+		before = rows[0].ID
+	}
+	return out, nil
 }
 
 // sendMessageReq mirrors api.ts SendMessageBody.
@@ -269,10 +295,16 @@ func (d *Deps) handleRegenerate(w http.ResponseWriter, r *http.Request) {
 	}
 	// Without a from-anchor and with no replacement content, "regenerate the
 	// latest answer": anchor on the current leaf ASSISTANT row itself (the
-	// client's default regenerate mode). DeleteFrom drops just that answer,
-	// the prompt replays the user turn that produced it, and the replacement
-	// lands in its place. Previously this degraded to a plain append and
-	// persisted an empty user turn.
+	// client's default regenerate mode). Subtree mode erases just that
+	// answer's branch (anchor + descendants) — a rowid-range tail delete
+	// would destroy NEWER off-branch siblings whenever a branch switch has
+	// moved the leaf onto an older version (see handleSwitchBranch). The
+	// prompt replays the user turn that produced it, and the replacement
+	// lands in its place (under the anchor's parent). Previously this
+	// degraded to a plain append and persisted an empty user turn.
+	// TOCTOU: the leaf may move between this resolution and the delete —
+	// same accepted staleness class as a stale client-supplied ?from= id.
+	regenLatest := false
 	if from == "" && body.Content == "" && len(images) == 0 {
 		if c.LeafID == "" {
 			httpx.ErrorJSON(w, http.StatusBadRequest, "content or from required")
@@ -284,11 +316,12 @@ func (d *Deps) handleRegenerate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		from = leaf.ID
+		regenLatest = true
 	}
 	branch := body.Branch || r.URL.Query().Get("branch") == "1"
 
 	sendOpts := body.clientOpts()
-	sendOpts.Images, sendOpts.From, sendOpts.Branch = images, from, branch
+	sendOpts.Images, sendOpts.From, sendOpts.Branch, sendOpts.Subtree = images, from, branch, regenLatest
 	d.streamSend(w, r, u.ID, c.ID,
 		providers.ChatMessage{Role: "user", Content: body.Content + imgMD, Images: images},
 		sendOpts)

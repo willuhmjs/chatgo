@@ -181,7 +181,9 @@ func (r *MessagesRepo) CurrentPath(ctx context.Context, chatID, leafID string, l
 			return nil, err
 		}
 	}
-	return r.List(ctx, chatID, limit, "")
+	// min(500): List silently clamps anything larger to 200 — ask for the
+	// real single-page ceiling instead of the (up to 1000) walk limit.
+	return r.List(ctx, chatID, min(limit, 500), "")
 }
 
 // Children returns the direct children of parentID in insertion order — the
@@ -242,13 +244,16 @@ func (r *MessagesRepo) DeleteSubtree(ctx context.Context, chatID, rootID string)
 	if _, err := r.Get(ctx, chatID, rootID); err != nil {
 		return 0, err
 	}
+	// Depth-capped walk: a cyclic parent link terminates at the ceiling
+	// instead of spinning the recursion forever (mirrors Path).
 	rows, err := r.db.QueryContext(ctx,
-		`WITH RECURSIVE sub(id) AS (
-		   SELECT id FROM messages WHERE chat_id = ?1 AND id = ?2
+		`WITH RECURSIVE sub(id, depth) AS (
+		   SELECT id, 0 FROM messages WHERE chat_id = ?1 AND id = ?2
 		   UNION ALL
-		   SELECT m.id FROM messages m JOIN sub s ON m.parent_id = s.id WHERE m.chat_id = ?1
+		   SELECT m.id, s.depth+1 FROM messages m JOIN sub s ON m.parent_id = s.id
+		     WHERE m.chat_id = ?1 AND s.depth < ?3
 		 )
-		 SELECT id FROM sub LIMIT ?3`, chatID, rootID, maxBranchDepth+1)
+		 SELECT id FROM sub`, chatID, rootID, maxBranchDepth)
 	if err != nil {
 		return 0, err
 	}

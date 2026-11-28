@@ -4,7 +4,7 @@
   // token buffering, owns regenerate/edit-retry semantics, param drawer and
   // the composer. The empty/new-chat ("/") state belongs to Home (FE-shell):
   // with no id this component renders a safe redirect stub and never crashes.
-  import type { Chat, SendMessageBody, StreamMeta } from '$lib/api';
+  import type { Chat, Message, SendMessageBody, StreamMeta } from '$lib/api';
   import type {
     StreamTokenData,
     StreamTitleData,
@@ -12,6 +12,8 @@
     StreamErrorData,
     StreamUsageData,
   } from '$lib/chatview-api';
+  import { copyText } from '$lib/chatview-api';
+  import { onShortcut } from '$lib/shortcuts.svelte.js';
   import { withClientContext } from '$lib/clientctx';
   import type { UIMessage } from '$lib/chat/group';
   import * as api from '$lib/api';
@@ -126,12 +128,22 @@
     leafId = cur?.id ?? (ms.length && ms.some((m) => m.parent_id) ? ms[ms.length - 1].id : '');
   }
 
+  /** Attach a fresh viewKey to every server row (reuse one that's already
+   *  present). viewKey is the keyed-each identity: unlike .id it survives the
+   *  SSE `meta` local→server rename, so a streaming turn never remounts. */
+  function withViewKey(ms: Message[]): UIMessage[] {
+    return ms.map((m) => {
+      const p = m as UIMessage;
+      return { ...p, viewKey: p.viewKey ?? uid() };
+    });
+  }
+
   /** Light refetch (no loading phase): tree truth after subtree deletes. */
   async function resync(): Promise<void> {
     try {
       const ms = await api.listMessagesPath(id);
       if (id) {
-        messages = ms.map((m) => ({ ...m }));
+        messages = withViewKey(ms);
         setLeafFromList(messages);
       }
     } catch {
@@ -187,7 +199,12 @@
       const [c, ms] = await Promise.all([api.getChat(id), api.listMessagesPath(id)]);
       if (seq !== loadSeq) return;
       chat = c;
-      messages = ms.map((m) => ({ ...m }));
+      // ⌘K palette ⌁ recents: CommandPalette can't hook ChatView opens, so
+      // the open is announced on the bus (its listener merges by detail.id).
+      window.dispatchEvent(
+        new CustomEvent('chatgo:chat-opened', { detail: { id: c.id, title: c.title || 'Untitled' } }),
+      );
+      messages = withViewKey(ms);
       setLeafFromList(messages);
       phase = 'ready';
       // First-run handoff: sidebar/new-chat stages a prompt for this chat
@@ -298,6 +315,7 @@
   function appendPlaceholder(): UIMessage {
     messages.push({
       id: uid(),
+      viewKey: uid(),
       chat_id: id,
       role: 'assistant',
       content: '',
@@ -331,6 +349,8 @@
         if (!t) return;
         if (chat) chat.title = t;
         window.dispatchEvent(new CustomEvent('chatgo:title', { detail: { chat_id: id, title: t } }));
+        // keep the palette's recents entry title fresh (merged by detail.id)
+        window.dispatchEvent(new CustomEvent('chatgo:chat-opened', { detail: { id, title: t } }));
       },
       sources: (data: unknown) => {
         const d = (data as StreamSourcesData | null) ?? {};
@@ -409,9 +429,10 @@
    * from the SSE `meta` event; without one (abort before meta) there is nothing
    * to key the delete on, so skip silently. The endpoint answers 409 until the
    * server has finished persisting the partial of the just-killed stream —
-   * back off a few times rather than silently losing the retract. Only on a
-   * confirmed 2xx do we drop the rows locally (identity-based, never a blind
-   * tail splice, so a fast resend during the await survives); failures stay
+   * back off a few times rather than silently losing the retract. A 404 also
+   * counts as success: on a 0-token stop the server skips the turn entirely
+   * (assistant AND the orphaned user row), so there is nothing left to delete
+   * — the resync below reconciles either way. On any other failure stay
    * honest: console.warn and keep the rows.
    */
   async function retractExchange(cid: string, assistant: UIMessage): Promise<void> {
@@ -432,6 +453,7 @@
           await new Promise((r) => setTimeout(r, 120 * (attempt + 1)));
           continue;
         }
+        if (status === 404) break; // empty-stop: server already skipped everything
         console.warn('chatgo: retract failed', err);
         return;
       }
@@ -514,6 +536,26 @@
     }
   }
 
+  // ⌘⇧C (OWUI parity): copy the last COMPLETED assistant answer. Reads the
+  // derived chain from inside the handler (untracked) so the effect never
+  // re-registers; settled rows only — never a half-streamed reply or a local
+  // placeholder that failed to persist.
+  function copyLastResponse(): void {
+    for (let i = visible.length - 1; i >= 0; i--) {
+      const m = visible[i];
+      if (m.role === 'assistant' && !m.streaming && !isLocalId(m.id) && (m.content ?? '').trim()) {
+        void copyText(m.content).then((ok) =>
+          toast(ok ? 'Copied' : 'Copy failed', ok ? 'success' : 'error', 2000),
+        );
+        return;
+      }
+    }
+  }
+  // onShortcut returns its unregister fn — returning it makes the effect's
+  // teardown do the cleanup. ChatView only mounts in-app, so the combo is
+  // safe to own here.
+  $effect(() => onShortcut('mod+shift+c', copyLastResponse));
+
   function submit(body: SendMessageBody, labels: string[] = []): void {
     if (!id || !chat) return;
     withClientContext(body);
@@ -527,6 +569,7 @@
     const parent = leafId || (messages.length ? messages[messages.length - 1].id : '');
     messages.push({
       id: uid(),
+      viewKey: uid(),
       chat_id: id,
       role: 'user',
       parent_id: parent,
@@ -592,6 +635,7 @@
     const now = Math.floor(Date.now() / 1000);
     messages.push({
       id: uid(),
+      viewKey: uid(),
       chat_id: id,
       role: 'user',
       parent_id: m.parent_id,
@@ -796,7 +840,7 @@
             <p class="text-xs" style="color:var(--muted)">It may have been deleted.</p>
             <a
               class="mt-2 text-sm"
-              style="color:var(--accent)"
+              style="color:var(--acc)"
               href="/"
               onclick={(e) => {
                 e.preventDefault();
@@ -871,7 +915,7 @@
   <!-- New-chat "/" is Home's job (FE-shell). Route param is always present for
        /c/:id, so this is only a defensive fallback — never crash, never crash. -->
   <div class="flex h-full items-center justify-center" style="color:var(--muted)">
-    <a href="/" style="color:var(--accent)">Start a new chat</a>
+    <a href="/" style="color:var(--acc)">Start a new chat</a>
   </div>
 {/if}
 

@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -113,6 +114,45 @@ func TestAPI_ListMessagesViewPathFollowsBranch(t *testing.T) {
 	}
 	if path[0].Content != "q" || path[1].Content != "answer v2" || path[2].Content != "follow-up" {
 		t.Fatalf("path order wrong: %s %s %s", path[0].Content, path[1].Content, path[2].Content)
+	}
+}
+
+// The view=path linear fallback must NOT silently clamp to store.List's 200
+// default when limit exceeds List's 500 single-page ceiling: 600 rows of
+// history must come back whole. The chain root points at a missing row so
+// the walk goes degenerate and the linear fallback actually runs.
+func TestAPI_ListMessagesViewPathNoClamp(t *testing.T) {
+	s := apiTestStore(t)
+	d := &Deps{Store: s}
+	alice := apiTestUser(t, s, "pv@x.io")
+	c := apiTestChat(t, s, alice, "c")
+	ctx := t.Context()
+	var prev string
+	for i := range 600 {
+		parent := prev
+		if i == 0 {
+			parent = "ghost" // unlinked root → degenerate chain, linear fallback fires
+		}
+		m := &store.Message{ChatID: c.ID, Role: "user", ParentID: parent, Content: strconv.Itoa(i)}
+		if err := s.Messages.Append(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+		prev = m.ID
+	}
+	if err := s.Chats.SetLeaf(ctx, c.ID, prev); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := apiServe(t, d, alice, "GET", "/api/chats/"+c.ID+"/messages?view=path&limit=1000", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("view=path: %d %s", rec.Code, rec.Body.String())
+	}
+	msgs := decodeJSON[[]messageJSON](t, rec)
+	if len(msgs) != 600 {
+		t.Fatalf("path fallback page = %d rows, want 600 (silent clamp to 200?)", len(msgs))
+	}
+	if msgs[0].Content != "0" || msgs[len(msgs)-1].Content != "599" {
+		t.Fatalf("not chronological: %q … %q", msgs[0].Content, msgs[len(msgs)-1].Content)
 	}
 }
 

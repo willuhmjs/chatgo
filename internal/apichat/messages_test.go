@@ -5,6 +5,7 @@ package apichat
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	"image/png"
 	"mime/multipart"
@@ -17,6 +18,7 @@ import (
 	"chatgo/internal/config"
 	"chatgo/internal/files"
 	"chatgo/internal/providers"
+	"chatgo/internal/search"
 	"chatgo/internal/store"
 )
 
@@ -48,6 +50,26 @@ func useFakeStream(t *testing.T, f *fakeStream) {
 	old := chatStreamerOf
 	chatStreamerOf = func(*Deps) messageStreamer { return f }
 	t.Cleanup(func() { chatStreamerOf = old })
+}
+
+// stubProvider is the minimal providers.Client for driving the real
+// chat.Service end-to-end (every message answers with `reply`).
+type stubProvider struct{ reply string }
+
+func (stubProvider) ListModels(context.Context, string, string) ([]providers.Model, error) {
+	return nil, errors.New("unused")
+}
+
+func (f stubProvider) StreamChat(context.Context, providers.Provider, providers.StreamOpts) (<-chan providers.Chunk, error) {
+	ch := make(chan providers.Chunk, 2)
+	ch <- providers.Chunk{Content: f.reply}
+	ch <- providers.Chunk{FinishReason: "stop"}
+	close(ch)
+	return ch, nil
+}
+
+func (stubProvider) Complete(context.Context, providers.Provider, string, []providers.ChatMessage) (string, error) {
+	return "", nil
 }
 
 func TestAPI_MessageListPaging(t *testing.T) {
@@ -257,12 +279,77 @@ func TestAPI_RegenerateParamParse(t *testing.T) {
 	if f2.gotOpts.From != a2.ID {
 		t.Errorf("From = %q, want leaf %q", f2.gotOpts.From, a2.ID)
 	}
+	if !f2.gotOpts.Subtree {
+		t.Error("regen-latest must request the subtree-scoped delete (rowid tail destroys siblings)")
+	}
 	// The user prompt must survive (empty rows are the bug this guards).
 	left, _ := s.Messages.List(t.Context(), c.ID, 50, "")
 	for _, x := range left {
 		if x.Role == "user" && x.Content == "" {
 			t.Fatal("empty user row persisted by regen-latest")
 		}
+	}
+}
+
+// Regen-latest through the real chat.Service must erase ONLY the leaf's own
+// branch: after a branch switch the leaf sits on an OLDER sibling, and the
+// rowid tail (the NEWER off-branch versions) used to be destroyed by the
+// rowid-range DeleteFrom.
+func TestAPI_RegenerateLatestKeepsOffBranchSiblings(t *testing.T) {
+	s := apiTestStore(t)
+	ctx := t.Context()
+	if err := s.Providers.Insert(ctx, &store.Provider{ID: "p1", Name: "fake",
+		BaseURL: "http://127.0.0.1:1", APIKey: "k", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Models.ReplaceForProvider(ctx, "p1",
+		[]store.ModelRow{{ModelID: "m1", Display: "M1", ContextLen: 4096, Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	alice := apiTestUser(t, s, "rl@x.io")
+	c := &store.Chat{UserID: alice.ID, Title: "regen", ProviderID: "p1", ModelID: "m1"}
+	if err := s.Chats.Create(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	add := func(role, parent, content string) string {
+		m := &store.Message{ChatID: c.ID, Role: role, ParentID: parent, Content: content}
+		if err := s.Messages.Append(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+		return m.ID
+	}
+	u1 := add("user", "", "q")
+	a1 := add("assistant", u1, "v1")
+	a2 := add("assistant", u1, "v2 (newer, off-branch)")
+	if err := s.Chats.SetLeaf(ctx, c.ID, a1); err != nil { // switch onto the older version
+		t.Fatal(err)
+	}
+
+	d := &Deps{Store: s, Chat: chat.New(&config.Config{}, s, stubProvider{reply: "fresh"}, search.New(&config.Config{}))}
+	rec := apiServe(t, d, alice, "POST", "/api/chats/"+c.ID+"/regenerate", map[string]any{})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("regen-latest: %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "event: done") {
+		t.Fatalf("stream did not complete:\n%s", rec.Body.String())
+	}
+	if _, err := s.Messages.Get(ctx, c.ID, a2); err != nil {
+		t.Fatalf("off-branch sibling destroyed by regen-latest: %v", err)
+	}
+	if _, err := s.Messages.Get(ctx, c.ID, a1); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("anchor a1 err = %v, want gone", err)
+	}
+	// Replacement parents under the anchor's parent (u1); leaf lands on it.
+	kids, err := s.Messages.Children(ctx, c.ID, u1)
+	if err != nil || len(kids) != 2 || kids[0].ID != a2 {
+		t.Fatalf("children of u1 = %+v (err %v), want [a2 replacement]", kids, err)
+	}
+	repl := kids[1]
+	if repl.Role != "assistant" || repl.Content != "fresh" || repl.ParentID != u1 {
+		t.Fatalf("replacement = %+v, want assistant %q under %s", repl, "fresh", u1)
+	}
+	if cc, err := s.Chats.Get(ctx, c.ID); err != nil || cc.LeafID != repl.ID {
+		t.Fatalf("leaf = %q, want %q (err %v)", cc.LeafID, repl.ID, err)
 	}
 }
 

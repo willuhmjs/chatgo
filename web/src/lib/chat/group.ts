@@ -4,6 +4,12 @@
 import type { Message } from '../api';
 
 export interface UIMessage extends Message {
+  /** Stable VIEW identity, set once at row creation (uid()) and never
+   *  rewritten: the SSE `meta` event renames local ids → server ids mid
+   *  stream, and keyed each blocks keyed on .id would tear down + remount
+   *  the whole streaming turn (sticky blink, .rise replay, re-parse).
+   *  group.ts / MessageList keys use `viewKey ?? id`; tree logic keeps .id. */
+  viewKey?: string;
   /** assistant placeholder currently receiving SSE tokens */
   streaming?: boolean;
   /** stream was stopped by the user mid-generation */
@@ -35,13 +41,15 @@ export function isLocalId(id: string): boolean {
   return !id || id.startsWith('local-');
 }
 
-/** Merge consecutive same-role messages into visual groups. */
+/** Merge consecutive same-role messages into visual groups. Group keys take
+ *  the FIRST item's viewKey (falls back to id) so a mid-stream `meta` id
+ *  rewrite can never churn the keyed each in MessageList. */
 export function groupMessages(list: UIMessage[]): MsgGroup[] {
   const groups: MsgGroup[] = [];
   for (const m of list) {
     const last = groups[groups.length - 1];
     if (last && last.role === m.role) last.items.push(m);
-    else groups.push({ key: m.id, role: m.role, items: [m] });
+    else groups.push({ key: m.viewKey ?? m.id, role: m.role, items: [m] });
   }
   return groups;
 }

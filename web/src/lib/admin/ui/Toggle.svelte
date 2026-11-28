@@ -26,7 +26,7 @@
   {disabled}
   onclick={click}
   class="relative h-5 w-9 shrink-0 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-40"
-  style="background:{checked ? 'var(--accent)' : 'var(--border)'}"
+  style="background:{checked ? 'var(--acc, var(--accent))' : 'var(--border)'}"
 >
   <span
     class="absolute top-0.5 h-4 w-4 rounded-full shadow transition-all"

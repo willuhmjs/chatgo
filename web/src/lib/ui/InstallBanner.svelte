@@ -98,7 +98,9 @@
     position: fixed;
     right: 1rem;
     bottom: max(1rem, env(safe-area-inset-bottom));
-    z-index: 50;
+    /* below route modals/veil (z-50, earlier DOM but same stacking root) so
+       it can't cover their footer buttons on phones; above drawers (z-40) */
+    z-index: 45;
     display: flex;
     max-width: min(22rem, calc(100vw - 2rem));
     align-items: center;

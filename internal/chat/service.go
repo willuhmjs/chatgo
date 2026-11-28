@@ -159,6 +159,13 @@ type SendOpts struct {
 	// sibling (Open WebUI's ‹1/2› version model). Only meaningful with From.
 	Branch bool
 
+	// Subtree narrows a legacy (Branch=false) From delete to the anchor's
+	// own descendant subtree instead of the rowid≥ tail, so off-branch
+	// siblings of the anchor survive (a branch switch can leave the newest
+	// rowids on a different branch). Set only by the regen-latest path in
+	// apichat.handleRegenerate; ordinary ?from= truncate keeps DeleteFrom.
+	Subtree bool
+
 	// branchParent is the parent the replacement message gets — the anchor's
 	// own parent, resolved by Send. branchUser marks an edited user anchor
 	// whose new content is persisted as the sibling user row. branchAnchor
@@ -306,9 +313,11 @@ func (s *Service) Send(ctx context.Context, userID, chatID string, userMsg provi
 	}
 
 	// Regenerate anchor resolution. Legacy flow (Branch=false): the tail is
-	// dropped BEFORE building the prompt; no new user row. Branch flow: the
-	// anchor stays in place — the replacement lands as its sibling under the
-	// same parent, so older versions and their continuations survive.
+	// dropped BEFORE building the prompt; no new user row. Subtree narrows
+	// that erase to the anchor's descendants (regen-latest) so off-branch
+	// siblings survive. Branch flow: the anchor stays in place — the
+	// replacement lands as its sibling under the same parent, so older
+	// versions and their continuations survive.
 	if opts.From != "" {
 		anchor, err := s.Store.Messages.Get(ctx, chatID, opts.From)
 		if err != nil {
@@ -324,7 +333,13 @@ func (s *Service) Send(ctx context.Context, userID, chatID string, userMsg provi
 			opts.branchAnchor = anchor // continue-response replays it in-prompt
 		}
 		if !opts.Branch {
-			if err := s.Store.Messages.DeleteFrom(ctx, chatID, opts.From); err != nil {
+			var err error
+			if opts.Subtree {
+				_, err = s.Store.Messages.DeleteSubtree(ctx, chatID, opts.From)
+			} else {
+				err = s.Store.Messages.DeleteFrom(ctx, chatID, opts.From)
+			}
+			if err != nil {
 				release()
 				if errors.Is(err, store.ErrNotFound) {
 					return nil, ErrMessageNotFound
@@ -436,7 +451,8 @@ func (s *Service) run(ctx context.Context, out chan<- Event, chat *store.Chat, u
 		pathLeaf = opts.branchParent // regenerate: path stops beside the anchor
 	}
 	// legacy truncate flow keeps pathLeaf == "": history() falls back to the
-	// linear List, which is exactly what the rowid-based tail delete implies.
+	// linear List (same for Subtree, whose extra off-branch rows are the
+	// same staleness class clients already accept for ?from= anchors).
 
 	// 2. meta carries the (not yet persisted) assistant message id.
 	if !emit(ctx, out, EventMeta, MetaData{MessageID: assistantID, ChatID: chatID, UserMessageID: userMsgID}) {
@@ -684,9 +700,23 @@ streamLoop:
 	}
 	// A stop before the first token leaves nothing behind: persisting an empty
 	// "stream canceled" row only resurfaces as a bogus failed-generation line
-	// on reload (the client already dropped its placeholder). Skip Append AND
-	// SetLeaf so the branch returns to its pre-turn state.
+	// on reload (the client already dropped its placeholder). Restore the
+	// pre-turn state FULLY: skip Append AND SetLeaf, remove the persisted
+	// user row and rewind the leaf to its parent — a stranded user prompt
+	// survives the assistant-keyed client retract (now 404) and would
+	// re-parent the next send user→user. Best-effort on the detached pctx
+	// (ctx is canceled here by definition).
 	if am.Content == "" && am.SourcesJSON == "" && usage == nil && streamErr == "stream canceled" {
+		if userMsgID != "" {
+			um, err := s.Store.Messages.Get(pctx, chatID, userMsgID)
+			if err != nil {
+				slog.Warn("chat: load canceled user row failed", "chat_id", chatID, "error", err)
+			} else if _, err := s.Store.Messages.DeleteSubtree(pctx, chatID, userMsgID); err != nil {
+				slog.Warn("chat: remove canceled user row failed", "chat_id", chatID, "error", err)
+			} else if err := s.Store.Chats.SetLeaf(pctx, chatID, um.ParentID); err != nil {
+				slog.Warn("chat: rewind leaf failed", "chat_id", chatID, "error", err)
+			}
+		}
 		return
 	}
 	if err := s.Store.Messages.Append(pctx, am); err != nil {

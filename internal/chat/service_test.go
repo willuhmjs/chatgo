@@ -54,7 +54,9 @@ func (f *fakeClient) StreamChat(ctx context.Context, p providers.Provider, opts 
 	}
 	out := make(chan providers.Chunk)
 	go func() {
-		defer close(out)
+		// Cancelled while held: leave out OPEN (unclosed) — the consumer's
+		// select then sees only its own ctx.Done and deterministically maps
+		// the abort to "stream canceled" instead of racing chunks-close.
 		if hold != nil {
 			select {
 			case <-hold:
@@ -62,6 +64,7 @@ func (f *fakeClient) StreamChat(ctx context.Context, p providers.Provider, opts 
 				return
 			}
 		}
+		defer close(out)
 		for _, c := range f.chunks {
 			if f.streamDelay > 0 {
 				select {
@@ -303,6 +306,10 @@ func TestStopBeforeFirstTokenPersistsNothing(t *testing.T) {
 	if ev := <-ch; ev.Type != EventMeta {
 		t.Fatalf("first event = %s, want meta", ev.Type)
 	}
+	// Cancel exactly while upstream is in flight: cancelling earlier makes
+	// the pre-stream queries fail first, which is the user-row-persists
+	// failure path (TestStreamStartError), not the empty-stop skip.
+	waitFor(t, func() bool { _, calls, _, _ := fc.snapshot(); return calls >= 1 })
 	cancel() // user hits stop before the first token
 	collect(t, ch)
 	close(hold)
@@ -311,15 +318,15 @@ func TestStopBeforeFirstTokenPersistsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(msgs) != 1 || msgs[0].Role != "user" {
-		t.Fatalf("persisted after empty stop = %+v, want only the user row", msgs)
+	if len(msgs) != 0 {
+		t.Fatalf("persisted after empty stop = %+v, want nothing (user row retracted too)", msgs)
 	}
 	c, err := st.Chats.Get(context.Background(), chatID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.LeafID != msgs[0].ID {
-		t.Fatalf("leaf = %q, want user row %q", c.LeafID, msgs[0].ID)
+	if c.LeafID != "" {
+		t.Fatalf("leaf = %q, want rewound to the deleted user row's parent (\"\")", c.LeafID)
 	}
 }
 

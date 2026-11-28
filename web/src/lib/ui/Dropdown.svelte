@@ -93,7 +93,7 @@
     aria-label={label}
     {disabled}
     class={buttonClass ||
-      'inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--fill-hover)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-[color-mix(in_srgb,var(--acc)_60%,transparent)]'}
+      'dd-trigger inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--fill-hover)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-[color-mix(in_srgb,var(--acc)_60%,transparent)]'}
     onclick={() => (open ? close() : openMenu())}
   >
     {@render children()}
@@ -114,3 +114,15 @@
     {@render items({ close })}
   </div>
 {/if}
+
+<style>
+  /* 40px tap target on touch — scoped rule beats utilities via specificity,
+     so it only targets the DEFAULT trigger; custom buttonClass callers bring
+     their own sizing and deliberately skip this class */
+  @media (pointer: coarse) {
+    .dd-trigger {
+      height: 2.5rem;
+      width: 2.5rem;
+    }
+  }
+</style>

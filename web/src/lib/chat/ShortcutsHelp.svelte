@@ -41,6 +41,7 @@
         { keys: ['⌘K'], desc: 'Command palette' },
         { keys: ['⌘N'], desc: 'New chat' },
         { keys: ['⌘B'], desc: 'Toggle sidebar' },
+        { keys: ['⇧⌘C'], desc: 'Copy last response' },
         { keys: ['⌥←', '⌥→'], desc: 'Back / forward' },
       ],
     },

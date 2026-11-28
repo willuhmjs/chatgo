@@ -159,9 +159,10 @@
   // Ids present when this list mounts (initial load) — those rows must NOT
   // animate; everything appended afterwards gets the rise-in. Capturing the
   // initial value is the whole point, so the reactive ref is one-shot.
+  // Keys on viewKey (stable across the meta id rewrite), same as the each.
   // svelte-ignore state_referenced_locally
-  const baseline = new Set(messages.map((m) => m.id));
-  const riseClass = (id: string): string => (baseline.has(id) ? '' : 'rise');
+  const baseline = new Set(messages.map((m) => m.viewKey ?? m.id));
+  const riseClass = (m: UIMessage): string => (baseline.has(m.viewKey ?? m.id) ? '' : 'rise');
 
   let el = $state<HTMLElement | null>(null);
   let stick = $state(true);
@@ -256,12 +257,14 @@
         {/if}
         {#if t.user}
           <div class="pin flex min-w-0 flex-col items-end gap-2.5">
-            {#each t.user.items as m (m.id)}
+            <!-- keyed on viewKey ?? id: the SSE meta id rewrite must never
+                 tear down a streaming turn (remount = sticky blink + .rise) -->
+            {#each t.user.items as m (m.viewKey ?? m.id)}
               <!-- w-full: without it this wrapper shrink-wraps to the bubble's
                    own max-content, and .bubble's max-width:92% then resolves
                    against the text's own width — clipping 8% and forcing a
                    wrap one word early. -->
-              <div class="w-full min-w-0 max-w-full {riseClass(m.id)}">
+              <div class="w-full min-w-0 max-w-full {riseClass(m)}">
                 <MessageRow
                   message={m}
                   {busy}
@@ -284,8 +287,8 @@
         {/if}
         {#each t.rest as g (g.key)}
           <div class="flex min-w-0 flex-col gap-5">
-            {#each g.items as m (m.id)}
-              <div class="flex min-w-0 flex-col {riseClass(m.id)}">
+            {#each g.items as m (m.viewKey ?? m.id)}
+              <div class="flex min-w-0 flex-col {riseClass(m)}">
                 <MessageRow
                   message={m}
                   {busy}
@@ -398,7 +401,8 @@
     padding: 0 3px;
     border-radius: 999px;
     background: rgb(0 0 0 / 0.85);
-    color: var(--accent, #ffffff);
+    /* fixed black pill in BOTH themes — --accent is near-black in light */
+    color: #fff;
     font-size: 10px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;

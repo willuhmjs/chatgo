@@ -4,6 +4,7 @@
   // Polish pass (§1/§7): sheet on --bg-deep, no border (fill contrast),
   // 12px uppercase --muted section labels, sliders via tokens, quiet reset.
   import * as api from '$lib/api';
+  import { tick } from 'svelte';
   import {
     compactParams,
     parseStopList,
@@ -226,6 +227,47 @@
     return () => document.removeEventListener('keydown', onKey, true);
   });
 
+  // Modal semantics for the panel (mirrors chat/ui/Modal's trap): focus the
+  // panel on open, cycle Tab/Shift+Tab inside it, restore focus on close.
+  // The Esc + scrim/close handlers above keep working untouched.
+  const FOCUSABLE =
+    'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+
+  // plain let on purpose: reading it inside the focus effect below must NOT
+  // create a dependency (re-running would restore focus mid-session).
+  let panelEl: HTMLElement | null = null;
+
+  $effect(() => {
+    if (!open) return;
+    const prev = document.activeElement as HTMLElement | null;
+    void tick().then(() => panelEl?.focus());
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab' || !panelEl) return;
+      const els = [...panelEl.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+        (el) => el.offsetParent !== null || el === document.activeElement,
+      );
+      if (!els.length) {
+        e.preventDefault();
+        return;
+      }
+      const first = els[0];
+      const last = els[els.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || !panelEl.contains(active))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (active === last || !panelEl.contains(active))) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('keydown', onKey, true);
+      prev?.focus?.();
+    };
+  });
+
   const sliders = [
     {
       label: 'Temperature',
@@ -251,9 +293,15 @@
 {#if open}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
   <div class="scrim fixed inset-0 z-40 drawer-fade" role="presentation" onclick={onclose}></div>
+  <!-- svelte-ignore a11y_no_noninteractive_element_to_interactive_role --
+       a modal drawer IS a dialog; role+aria-modal are the point -->
   <aside
-    class="drawer fixed right-0 top-0 z-40 flex h-full w-[20rem] max-w-[92vw] flex-col"
+    class="drawer fixed right-0 top-0 z-40 flex h-full w-[20rem] max-w-[92vw] flex-col outline-none"
     aria-label="Chat parameters"
+    role="dialog"
+    aria-modal="true"
+    tabindex="-1"
+    bind:this={panelEl}
   >
     <header class="flex flex-none items-center gap-1 px-4 pb-2 pt-4">
       <h2 class="flex-1 text-[15px] font-medium">Parameters</h2>
@@ -509,6 +557,11 @@
   }
   input[type='range']:focus-visible::-webkit-slider-thumb {
     box-shadow: 0 0 0 3px var(--acc-tint-strong, var(--accent-soft, rgb(99 102 241 / 0.18)));
+  }
+  /* appearance:none strips Firefox's native ring — repaint it on the thumb */
+  input[type='range']:focus-visible::-moz-range-thumb {
+    outline: 2px solid var(--acc, var(--accent));
+    outline-offset: 1px;
   }
 
   /* preset chips: quiet pill + accent apply zone, tiny ghost delete (§5) */

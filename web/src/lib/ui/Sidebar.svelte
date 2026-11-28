@@ -13,6 +13,7 @@
   import { ApiError } from '$lib/api';
   import { confirmDialog } from '$lib/ui/confirm.svelte.js';
   import { groupByDay, timeAgo } from '$lib/ui/chat-grouping';
+  import { reduced } from '$lib/ui/transitions.js';
   import { hueFrom } from '$lib/hue';
   import { openAbout } from '$lib/ui/about.svelte.js';
   import Button from '$lib/ui/Button.svelte';
@@ -109,6 +110,20 @@
   const ROOT_ZONE = 'root';
   let draggingId = $state<string | null>(null);
   let dropZone = $state<string | null>(null);
+
+  // Rows only fly out when they LEAVE on purpose (delete/archive); pin/move
+  // re-mounts must not animate. Replaced-Set so out:fly params re-evaluate.
+  let deletingIds = $state(new Set<string>());
+  function markDeleting(id: string) {
+    deletingIds = new Set(deletingIds).add(id);
+  }
+  function rowOut(c: Chat) {
+    return {
+      x: -8,
+      opacity: 0,
+      duration: deletingIds.has(c.id) && !reduced() ? 150 : 0,
+    };
+  }
 
   function loadCollapsedFolders(): Set<string> {
     try {
@@ -259,6 +274,7 @@
     try {
       if (wasArchivedView) await api.unarchiveChat(c.id);
       else await api.archiveChat(c.id);
+      markDeleting(c.id);
       chats = chats.filter((x) => x.id !== c.id);
       total = Math.max(0, total - 1);
       if (!wasArchivedView && activeId === c.id) navigate('/');
@@ -267,7 +283,9 @@
         return;
       }
       let tid = 0;
-      tid = push('Chat archived', 'success', 0, {
+      // ms:0 = sticky-forever (ToastHost only renders the last 3, so the dead
+      // toast hides but never leaves); 6s keeps the Undo usable.
+      tid = push('Chat archived', 'success', 6000, {
         label: 'Undo',
         run: () => {
           dismiss(tid);
@@ -301,7 +319,12 @@
     if (stop) e.stopPropagation();
     dropZone = zone;
   }
-  function onZoneDragLeave(zone: string) {
+  function onZoneDragLeave(e: DragEvent, zone: string) {
+    // crossing into a descendant fires leave on the zone itself — only clear
+    // when the pointer truly exits (relatedTarget null = some browsers leave
+    // the window: clear).
+    const rt = e.relatedTarget as Node | null;
+    if (rt && (e.currentTarget as Node | null)?.contains(rt)) return;
     if (dropZone === zone) dropZone = null;
   }
   async function onZoneDrop(e: DragEvent, folderId: string | null, stop = false) {
@@ -333,6 +356,7 @@
     if (!ok) return;
     try {
       await api.deleteChat(c.id);
+      markDeleting(c.id);
       chats = chats.filter((x) => x.id !== c.id);
       total = Math.max(0, total - 1);
       if (activeId === c.id) navigate('/');
@@ -515,7 +539,7 @@
         draggable="true"
         ondragstart={(e) => onRowDragStart(e, c.id)}
         ondragend={onRowDragEnd}
-        out:fly={{ x: -8, opacity: 0, duration: 150 }}
+        out:fly={rowOut(c)}
       >
         <a
           data-row
@@ -533,7 +557,7 @@
         <span class="time-ago shrink-0 pr-1.5 text-[11px] tabular-nums text-[var(--faint)] group-hover:hidden group-focus-within:hidden">
           {timeAgo(c.updated_at)}
         </span>
-        <span class="shrink-0 pr-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100">
+        <span class="rowmenu shrink-0 pr-1">
           <Dropdown label="Chat actions">
             <MoreHorizontal class="size-4" />
             {#snippet items({ close })}
@@ -729,7 +753,7 @@
       aria-label="Chats"
       onkeydown={onNavKeys}
       ondragover={(e) => onZoneDragOver(e, ROOT_ZONE)}
-      ondragleave={() => onZoneDragLeave(ROOT_ZONE)}
+      ondragleave={(e) => onZoneDragLeave(e, ROOT_ZONE)}
       ondrop={(e) => void onZoneDrop(e, null)}
     >
       {#if loading && !hasAny}
@@ -972,7 +996,7 @@
         class="group flex h-9 items-center rounded-lg transition-colors hover:bg-[var(--fill-hover)]"
         class:fdrop={dropZone === f.id}
         ondragover={(e) => onZoneDragOver(e, f.id, true)}
-        ondragleave={() => onZoneDragLeave(f.id)}
+        ondragleave={(e) => onZoneDragLeave(e, f.id)}
         ondrop={(e) => void onZoneDrop(e, f.id, true)}
       >
         <button
@@ -1015,7 +1039,18 @@
         </Dropdown>
       </div>
       {#if !collapsedFolders.has(f.id)}
-        <div class="ml-3.5 border-l pl-2" style="border-color:var(--border)">
+        <!-- rows claim drops for their folder: without these handlers the
+             event bubbles to the nav root zone and silently UNFILES the chat
+             when it's dropped onto a row inside this folder -->
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          class="ml-3.5 border-l pl-2"
+          style="border-color:var(--border)"
+          class:fdrop={dropZone === `${f.id}:rows`}
+          ondragover={(e) => onZoneDragOver(e, `${f.id}:rows`, true)}
+          ondragleave={(e) => onZoneDragLeave(e, `${f.id}:rows`)}
+          ondrop={(e) => void onZoneDrop(e, f.id, true)}
+        >
           {#each fc as c (c.id)}{@render chatRow(c)}{/each}
         </div>
       {/if}
@@ -1133,5 +1168,25 @@
   .fdrop {
     box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--acc) 55%, transparent);
     border-radius: inherit;
+  }
+
+  /* row ⋯ menu: touch devices have no hover, so hide-until-hover only applies
+     on hover-capable pointers (utilities can't live in <style>, hence the
+     component class replacing opacity-0/group-hover:* on the span) */
+  .rowmenu {
+    opacity: 1;
+    transition: opacity 150ms ease;
+  }
+  .rowmenu:focus-within {
+    opacity: 1;
+  }
+  @media (hover: hover) {
+    .rowmenu {
+      opacity: 0;
+    }
+    .group:hover .rowmenu,
+    .group .rowmenu:focus-within {
+      opacity: 1;
+    }
   }
 </style>
