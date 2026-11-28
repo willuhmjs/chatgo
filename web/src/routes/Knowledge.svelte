@@ -39,6 +39,8 @@
 
   let collections = $state<pages.KbCollection[]>([]);
   let loading = $state(true);
+  /** skeletons only on first paint — refreshes keep the old list on screen */
+  let loadedOnce = $state(false);
   let open = $state<Record<string, boolean>>({});
 
   let files = $state<Record<string, pages.KbFile[]>>({});
@@ -99,6 +101,7 @@
       if (!pages.isMissing(err)) push(pages.errMessage(err, 'Failed to load collections'), 'error');
     } finally {
       loading = false;
+      loadedOnce = true;
     }
   }
   onMount(load);
@@ -331,8 +334,8 @@
 
   <div class="min-h-0 flex-1 overflow-y-auto p-4">
     <div class="mx-auto w-full max-w-3xl">
-      {#if loading}
-        <div class="space-y-3">
+      {#if loading && !loadedOnce}
+        <div class="space-y-3" aria-busy="true" aria-label="Loading collections">
           {#each Array(3) as _i}
             <div class="rounded-2xl border p-4" style="background:var(--panel); border-color:var(--border)">
               <Skeleton w="40%" h="0.9rem" />

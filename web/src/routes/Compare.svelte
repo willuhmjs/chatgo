@@ -11,7 +11,10 @@
   import { modelKey, findModel, modelLabel } from '$lib/extra-api';
   import { ok as toastOk, fail as toastFail } from '$lib/extra/toasts';
   import '$lib/extra/markdown.css';
-  import { Clock, GitCompare, Square, Send, Settings, Sparkles, Trash2, Zap } from 'lucide-svelte';
+  import Button from '$lib/ui/Button.svelte';
+  import EmptyState from '$lib/ui/EmptyState.svelte';
+  import Skeleton from '$lib/ui/Skeleton.svelte';
+  import { Clock, GitCompare, Settings, Send, Square, Trash2, Zap } from 'lucide-svelte';
 
   interface Msg {
     id: string;
@@ -237,26 +240,41 @@
   </header>
 
   {#if modelsLoading}
-    <div class="flex flex-1 items-center justify-center text-sm text-[var(--muted)]">Loading models…</div>
+    <!-- mirrors the two-pane canvas so first paint doesn't jump -->
+    <div
+      class="grid min-h-0 flex-1 grid-rows-2 divide-y divide-[var(--border)] md:grid-cols-2 md:grid-rows-1 md:divide-x md:divide-y-0"
+      aria-busy="true"
+      aria-label="Loading models"
+    >
+      {#each [0, 1] as i (i)}
+        <section class="flex min-h-0 flex-col" style="background:var(--bg)">
+          <div class="flex shrink-0 items-center border-b px-2.5 py-2" style="border-color:var(--border)">
+            <Skeleton w="45%" h="1.1rem" />
+          </div>
+          <div class="flex min-h-0 flex-1 flex-col gap-3 px-4 py-3">
+            <Skeleton w="100%" h="0.85rem" />
+            <Skeleton w="100%" h="0.85rem" />
+            <Skeleton w="60%" h="0.85rem" />
+          </div>
+        </section>
+      {/each}
+    </div>
   {:else if models.length === 0}
     <!-- Guard: nothing to compare until a provider is configured -->
     <div class="flex flex-1 items-center justify-center p-6">
-      <div class="w-full max-w-md rounded-2xl p-6 text-center" style="background:var(--panel)">
-        <Sparkles size={20} class="mx-auto mb-3 text-[var(--muted)]" />
-        <p class="text-sm font-medium">No models loaded yet</p>
-        <p class="mt-1 text-xs text-[var(--muted)]">
-          Compare needs at least one model. Add a provider and sync its models first.
-        </p>
-        <button
-          class="mt-4 inline-flex items-center gap-1.5 rounded-[10px] px-3 py-1.5 text-xs font-medium"
-          style="background:var(--accent); color:var(--accent-fg)"
-          onclick={() => navigate('/admin')}
+      <div class="w-full max-w-md rounded-2xl" style="background:var(--panel)">
+        <EmptyState
+          title="No models loaded yet"
+          description="Compare needs at least one model. Add a provider and sync its models first."
         >
-          <Settings size={13} /> Open Admin
-        </button>
-        <button class="mt-4 block w-full text-xs text-[var(--muted)] hover:text-[var(--text)]" onclick={loadModels}>
-          Retry
-        </button>
+          <icon><Settings size={18} /></icon>
+          <div class="mt-2 flex items-center justify-center gap-2">
+            <Button variant="primary" size="sm" onclick={() => navigate('/admin')}>
+              <Settings size={13} /> Open Admin
+            </Button>
+            <Button variant="ghost" size="sm" onclick={() => void loadModels()}>Retry</Button>
+          </div>
+        </EmptyState>
       </div>
     </div>
   {:else}

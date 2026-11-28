@@ -19,7 +19,7 @@
     refreshModels,
   } from '$lib/chat/state.svelte.js';
   import { ok as toastOk, fail as toastFail } from './toasts';
-  import { Command, Search, Sparkles, SunMoon, LogOut, Settings, GitCompare, Images, X } from 'lucide-svelte';
+  import { Clock, Command, Search, Sparkles, SunMoon, LogOut, Settings, GitCompare, Images, X } from 'lucide-svelte';
 
   interface Item {
     id: string;
@@ -27,6 +27,34 @@
     label: string;
     hint?: string;
     run: () => void;
+  }
+
+  interface Recent {
+    id: string;
+    title: string;
+    ts: number;
+  }
+
+  const RECENTS_KEY = 'chatgo:recent-chats';
+  let recents = $state<Recent[]>([]);
+
+  function loadRecents() {
+    try {
+      const raw = localStorage.getItem(RECENTS_KEY);
+      const parsed = raw ? (JSON.parse(raw) as Recent[]) : [];
+      recents = Array.isArray(parsed) ? parsed.slice(0, 5) : [];
+    } catch {
+      recents = [];
+    }
+  }
+
+  function recordRecent(id: string, title: string) {
+    recents = [{ id, title: title || 'Untitled chat', ts: Math.floor(Date.now() / 1000) }, ...recents.filter((r) => r.id !== id)].slice(0, 5);
+    try {
+      localStorage.setItem(RECENTS_KEY, JSON.stringify(recents));
+    } catch {
+      /* storage unavailable */
+    }
   }
 
   let open = $state(false);
@@ -42,6 +70,7 @@
     open = true;
     query = '';
     sel = 0;
+    loadRecents();
     void loadContext();
   }
   function closePalette() {
@@ -70,9 +99,22 @@
   }
 
   function goChat(c: api.Chat) {
+    recordRecent(c.id, c.title);
     navigate(`/c/${c.id}`);
     closePalette();
   }
+
+  // Recents are recorded only when a chat is activated FROM the palette —
+  // ChatView is owned elsewhere so we can't hook opens there (limitation).
+  $effect(() => {
+    const onOpened = (e: Event) => {
+      const d = (e as CustomEvent<{ id?: string; title?: string }>).detail;
+      if (d?.id) recordRecent(d.id, d.title ?? '');
+    };
+    window.addEventListener('chatgo:chat-opened', onOpened);
+    loadRecents();
+    return () => window.removeEventListener('chatgo:chat-opened', onOpened);
+  });
 
   function pickModel(m: api.ModelEntry) {
     saveLastModel(m);
@@ -115,16 +157,33 @@
   // Filtered + scored flat list with section labels for headers.
   const items = $derived.by<Item[]>(() => {
     const q = query.trim();
+    const recentIds = new Set(recents.map((r) => r.id));
     const sections: { name: string; items: Item[] }[] = [
       {
-        name: 'Recent chats',
-        items: chats.map((c) => ({
-          id: `c-${c.id}`,
-          section: 'Recent chats',
-          label: c.title || 'Untitled chat',
-          hint: new Date(c.updated_at * 1000).toLocaleDateString(),
-          run: () => goChat(c),
+        name: 'Recents',
+        items: recents.map((r) => ({
+          id: `r-${r.id}`,
+          section: 'Recents',
+          label: r.title,
+          hint: new Date(r.ts * 1000).toLocaleDateString(),
+          run: () => {
+            recordRecent(r.id, r.title);
+            navigate(`/c/${r.id}`);
+            closePalette();
+          },
         })),
+      },
+      {
+        name: 'Recent chats',
+        items: chats
+          .filter((c) => !recentIds.has(c.id))
+          .map((c) => ({
+            id: `c-${c.id}`,
+            section: 'Recent chats',
+            label: c.title || 'Untitled chat',
+            hint: new Date(c.updated_at * 1000).toLocaleDateString(),
+            run: () => goChat(c),
+          })),
       },
       { name: 'Actions', items: actions },
       {
@@ -251,7 +310,7 @@
         {/if}
         {#each items as it, i (it.id)}
           {#if i === 0 || items[i - 1]?.section !== it.section}
-            <p class="px-2.5 pb-1 pt-2.5 text-xs font-medium text-[var(--muted)]">
+            <p class="px-2.5 pb-1 pt-2.5 text-[11px] font-medium uppercase tracking-wide text-[var(--faint)]">
               {it.section}
             </p>
           {/if}
@@ -259,11 +318,13 @@
             class="flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-sm transition-colors"
             style={i === sel ? 'background:var(--acc-tint); box-shadow:inset 2px 0 0 var(--acc)' : ''}
             bind:this={rowEls[i]}
-            onmouseenter={() => (sel = i)}
+            onmousemove={() => (sel = i)}
             onclick={() => run(i)}
           >
             <span class="shrink-0 text-[var(--muted)]">
-              {#if it.section === 'Recent chats'}
+              {#if it.section === 'Recents'}
+                <Clock size={14} />
+              {:else if it.section === 'Recent chats'}
                 <Sparkles size={14} />
               {:else if it.section === 'Models'}
                 <Images size={14} />
@@ -289,10 +350,12 @@
         {/each}
       </div>
 
-      <div class="flex items-center gap-3 border-t px-4 py-2.5 text-xs text-[var(--muted)]" style="border-color:var(--border)">
-        <span>↑↓ navigate</span>
-        <span>↵ select</span>
-        <span>esc close</span>
+      <div
+        class="flex items-center justify-between gap-3 border-t px-4 py-2 text-[11px] text-[var(--faint)]"
+        style="border-color:var(--border)"
+      >
+        <span>⌘K toggle</span>
+        <span>↑↓ navigate · ↵ open · esc close</span>
       </div>
     </div>
   </div>

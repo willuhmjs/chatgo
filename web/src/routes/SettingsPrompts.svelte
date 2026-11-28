@@ -20,6 +20,8 @@
 
   let prompts = $state<pages.Prompt[]>([]);
   let loading = $state(true);
+  /** skeletons only on first paint — refreshes keep the old list on screen */
+  let loadedOnce = $state(false);
 
   let modalOpen = $state(false);
   let editId = $state<string | null>(null);
@@ -45,6 +47,7 @@
       if (!pages.isMissing(err)) push(pages.errMessage(err, 'Failed to load prompts'), 'error');
     } finally {
       loading = false;
+      loadedOnce = true;
     }
   }
   onMount(load);
@@ -115,8 +118,8 @@
 </div>
 
 <div class="mt-4 overflow-hidden rounded-2xl" style="background:var(--panel)">
-  {#if loading}
-    <div class="space-y-3 p-4">
+  {#if loading && !loadedOnce}
+    <div class="space-y-3 p-4" aria-busy="true" aria-label="Loading prompts">
       {#each Array(3) as _i}<Skeleton w="60%" h="0.9rem" />{/each}
     </div>
   {:else if prompts.length === 0}

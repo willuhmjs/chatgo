@@ -38,6 +38,7 @@
 
   // fires the staged new-chat prompt exactly once per component instance
   let firedPending = false;
+  import { tick } from 'svelte';
   import { uid, isLocalId } from '$lib/chat/group';
   import SlidersHorizontal from 'lucide-svelte/icons/sliders-horizontal';
   import TriangleAlert from 'lucide-svelte/icons/triangle-alert';
@@ -60,7 +61,13 @@
   // Queued sends (Composer Enter/click mid-stream): ChatView owns the list,
   // submit() routes to it while busy, runStream's settle point fires items
   // in order. Cleared whenever the route leaves this chat.
-  let queue = $state<SendMessageBody[]>([]);
+  interface QueuedSend {
+    body: SendMessageBody;
+    labels: string[];
+  }
+  let queue = $state<QueuedSend[]>([]);
+  // stop pressed, waiting for the stream to actually die (button spinner)
+  let stopping = $state(false);
   // Temporary chat (client-side OWUI contract): when enabled, leaving the
   // chat deletes it via DELETE /api/chats/{id} — that's the whole promise.
   let temporary = $state(false);
@@ -73,7 +80,25 @@
   function drainQueue(): void {
     if (!queue.length) return;
     const next = queue.shift();
-    if (next) submit(next);
+    if (next) submit(next.body, next.labels);
+  }
+
+  /** Hand a queued row back to the composer for editing (never auto-sends). */
+  function editQueued(i: number): void {
+    const q = queue[i];
+    if (!q) return;
+    queue.splice(i, 1);
+    window.dispatchEvent(
+      new CustomEvent('chatgo:composer-fill', {
+        detail: { content: q.body.content, images: q.body.images, labels: q.labels },
+      }),
+    );
+  }
+
+  function reorderQueue(from: number, to: number): void {
+    if (from === to || from < 0 || to < 0 || from >= queue.length || to >= queue.length) return;
+    const [it] = queue.splice(from, 1);
+    queue.splice(to, 0, it);
   }
 
   const byId = $derived(new Map(messages.map((m) => [m.id, m])));
@@ -331,6 +356,7 @@
   }
 
   function finishStream(userMsg?: UIMessage): void {
+    stopping = false;
     if (rafId) {
       cancelAnimationFrame(rafId);
       rafId = 0;
@@ -488,13 +514,13 @@
     }
   }
 
-  function submit(body: SendMessageBody): void {
+  function submit(body: SendMessageBody, labels: string[] = []): void {
     if (!id || !chat) return;
     withClientContext(body);
     // Mid-stream send: park it in the queue (rendered above the composer) —
     // runStream's settle point fires items in order once this stream ends.
     if (stream.active || streamMsg) {
-      queue.push({ ...body });
+      queue.push({ body, labels });
       return;
     }
     const now = Math.floor(Date.now() / 1000);
@@ -609,12 +635,49 @@
   }
 
   function stop(): void {
+    stopping = true;
     aborted = true;
     abort();
   }
 
   function chatUpdated(c: Chat): void {
     chat = c;
+  }
+
+  // Inline header rename (OWUI/ChatGPT parity): click the title, type,
+  // Enter/blur commits, Esc reverts. Same patchChat call the sidebar uses.
+  let titleEditing = $state(false);
+  let titleDraft = $state('');
+  let titleSaving = $state(false);
+  let titleInput = $state<HTMLInputElement | null>(null);
+  $effect(() => {
+    if (!titleEditing) return;
+    void tick().then(() => {
+      titleInput?.focus();
+      titleInput?.select();
+    });
+  });
+  function startTitleEdit(): void {
+    titleDraft = chat?.title ?? '';
+    titleEditing = true;
+  }
+  function cancelTitleEdit(): void {
+    titleDraft = chat?.title ?? ''; // blur follows Esc → commit sees no change
+    titleEditing = false;
+  }
+  function commitTitleEdit(): void {
+    titleEditing = false;
+    const t = titleDraft.trim();
+    if (!id || !chat || titleSaving || !t || t === (chat.title ?? '')) return;
+    titleSaving = true;
+    api
+      .patchChat(id, { title: t })
+      .then((c) => {
+        chat = c;
+        window.dispatchEvent(new CustomEvent('chatgo:title', { detail: { chat_id: id, title: c.title } }));
+      })
+      .catch((err: unknown) => toast(`Rename failed: ${String((err as Error)?.message ?? err)}`, 'error'))
+      .finally(() => (titleSaving = false));
   }
 
   // ---------------- ratings (FE-CHATTER wave 2) ----------------
@@ -685,7 +748,32 @@
           style="border-color:var(--border); background:var(--bg)"
         >
           {#if phase === 'ready'}
-            <h1 class="min-w-0 flex-1 truncate text-sm font-medium">{chat?.title || 'New chat'}</h1>
+            {#if titleEditing}
+              <input
+                class="titleinput min-w-0 flex-1"
+                bind:this={titleInput}
+                bind:value={titleDraft}
+                maxlength="200"
+                aria-label="Chat title"
+                onkeydown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitTitleEdit();
+                  } else if (e.key === 'Escape') {
+                    e.stopPropagation();
+                    cancelTitleEdit();
+                  }
+                }}
+                onblur={commitTitleEdit}
+              />
+            {:else}
+              <button
+                type="button"
+                class="titlebtn min-w-0 flex-1 truncate text-left"
+                title="Click to rename"
+                onclick={startTitleEdit}>{chat?.title || 'New chat'}</button
+              >
+            {/if}
             <IconButton title="Chat parameters" active={drawerOpen} onclick={() => (drawerOpen = !drawerOpen)}>
               <SlidersHorizontal size={15} />
             </IconButton>
@@ -755,12 +843,15 @@
           <Composer
             chat={chat}
             busy={stream.active}
+            {stopping}
             {queue}
             {temporary}
             onsend={submit}
             onstop={stop}
             onupdated={chatUpdated}
             onremovequeued={removeFromQueue}
+            oneditqueued={editQueued}
+            onreorderqueue={reorderQueue}
             ontemporary={(v) => (temporary = v)}
           />
         {/if}
@@ -783,3 +874,30 @@
     <a href="/" style="color:var(--accent)">Start a new chat</a>
   </div>
 {/if}
+
+<style>
+  .titlebtn {
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font-size: 0.875rem;
+    font-weight: 500;
+    cursor: text;
+    border-radius: 0.375rem;
+    padding: 2px 6px;
+    margin-left: -6px;
+    transition: background 120ms ease;
+  }
+  .titlebtn:hover {
+    background: var(--fill-hover, rgb(255 255 255 / 0.065));
+  }
+  .titleinput {
+    background: var(--panel, #2f2f2f);
+    color: var(--text);
+    border: 1px solid var(--border, rgb(255 255 255 / 0.1));
+    border-radius: 0.5rem;
+    padding: 2px 8px;
+    font-size: 0.875rem;
+    font-weight: 500;
+  }
+</style>

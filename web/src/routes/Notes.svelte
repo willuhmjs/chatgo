@@ -221,7 +221,7 @@
   </header>
 
   {#if loading}
-    <div class="min-h-0 flex-1 overflow-y-auto p-4">
+    <div class="min-h-0 flex-1 overflow-y-auto p-4" aria-busy="true" aria-label="Loading notes">
       <div class="max-w-72 space-y-2">
         {#each Array(4) as _i}
           <Skeleton w="100%" h="3rem" rounded="0.75rem" />

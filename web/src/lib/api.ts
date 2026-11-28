@@ -408,13 +408,39 @@ export const switchBranch = (chatID: string, messageID: string) =>
 
 // ---------- files ----------
 
-export async function uploadFile(file: File, chatId?: string): Promise<FileMeta> {
-  const fd = new FormData();
-  fd.append('file', file);
-  const url = chatId ? `/api/files?chat_id=${encodeURIComponent(chatId)}` : '/api/files';
-  const res = await fetch(url, { method: 'POST', body: fd });
-  if (!res.ok) throw await errorFrom(res);
-  return (await res.json()) as FileMeta;
+/** XHR because fetch can't report upload progress (Composer % chips). */
+export function uploadFile(
+  file: File,
+  chatId?: string,
+  onProgress?: (pct: number) => void,
+): Promise<FileMeta> {
+  return new Promise((resolve, reject) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    const url = chatId ? `/api/files?chat_id=${encodeURIComponent(chatId)}` : '/api/files';
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    xhr.withCredentials = true;
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && e.total > 0) onProgress?.(Math.round((e.loaded / e.total) * 100));
+    };
+    xhr.onload = () => {
+      let body: unknown = null;
+      try {
+        body = JSON.parse(xhr.responseText) as unknown;
+      } catch {
+        /* body wasn't JSON */
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(body as FileMeta);
+        return;
+      }
+      const msg = (body as { error?: string } | null)?.error || xhr.statusText || `HTTP ${xhr.status}`;
+      reject(new ApiError(xhr.status, msg));
+    };
+    xhr.onerror = () => reject(new ApiError(0, 'network error'));
+    xhr.send(fd);
+  });
 }
 export const listFiles = (kind?: string) =>
   req<FileMeta[]>('GET', kind ? `/api/files?kind=${kind}` : '/api/files');

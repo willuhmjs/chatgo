@@ -306,6 +306,9 @@ import Globe from 'lucide-svelte/icons/globe';
           onmouseup={maybeCopyOnSelect}
         >
           <Markdown src={message.content ?? ''} streaming={!!message.streaming} />
+          {#if message.streaming && message.content}
+            <span class="caret" aria-hidden="true"></span>
+          {/if}
           {#if collapsed}
             <div class="clampfade"></div>
           {/if}
@@ -609,6 +612,26 @@ import Globe from 'lucide-svelte/icons/globe';
   .clamped {
     overflow: hidden;
   }
+  /* block caret while tokens land (ChatGPT/OWUI "still writing" signal) */
+  .caret {
+    display: inline-block;
+    width: 0.45em;
+    height: 1.05em;
+    margin-top: -0.15em;
+    border-radius: 1px;
+    background: var(--accent, #6366f1);
+    animation: caret-blink 1s steps(2, start) infinite;
+  }
+  @keyframes caret-blink {
+    0%,
+    55% {
+      opacity: 1;
+    }
+    56%,
+    100% {
+      opacity: 0;
+    }
+  }
   .clampfade {
     position: absolute;
     inset-inline: 0;
@@ -793,6 +816,9 @@ import Globe from 'lucide-svelte/icons/globe';
     .thinking span {
       animation: none;
       opacity: 0.6;
+    }
+    .caret {
+      animation: none;
     }
   }
 </style>

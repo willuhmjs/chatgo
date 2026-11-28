@@ -25,6 +25,18 @@
     >
       <span class="h-1.5 w-1.5 shrink-0 rounded-full" style="background:{KIND_DOT[t.kind] ?? 'var(--muted)'}"></span>
       <p class="min-w-0 flex-1 whitespace-pre-wrap break-words text-[13px] leading-snug">{t.message}</p>
+      {#if t.action}
+        <button
+          type="button"
+          class="toast-action shrink-0"
+          onclick={() => {
+            t.action?.run();
+            dismiss(t.id);
+          }}
+        >
+          {t.action.label}
+        </button>
+      {/if}
       <button
         class="shrink-0 rounded-full p-0.5 text-[var(--muted)] transition-colors hover:text-[var(--text)]"
         aria-label="Dismiss notification"
@@ -39,6 +51,21 @@
 </div>
 
 <style>
+  /* undo/action affordance — quiet pill, accent text */
+  .toast-action {
+    border: 0;
+    cursor: pointer;
+    border-radius: 999px;
+    padding: 0.15rem 0.55rem;
+    font-size: 12px;
+    color: var(--acc, var(--accent, #fff));
+    background: transparent;
+    transition: background 120ms ease;
+  }
+  .toast-action:hover {
+    background: var(--panel-2, var(--fill-hover, rgb(255 255 255 / 0.065)));
+  }
+
   /* newest toast sits at the bottom edge; older ones rise above it */
   .toast-enter {
     animation: toast-in 150ms ease-out;

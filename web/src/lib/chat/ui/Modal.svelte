@@ -2,6 +2,7 @@
   // Minimal modal primitive (local to FE-chat; see IconButton note).
   // Polish round §7: darker full-bleed backdrop, quiet chrome, 150ms fade.
   import type { Snippet } from 'svelte';
+  import { tick } from 'svelte';
   import X from 'lucide-svelte/icons/x';
 
   let {
@@ -16,16 +17,58 @@
     labelledby?: string;
   } = $props();
 
+  const FOCUSABLE =
+    'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+
+  // Latest onclose kept in a plain (untracked) let so the focus effect below
+  // re-runs only on open/close transitions, never on parent re-renders.
+  let closeFn = onclose;
+  $effect(() => {
+    closeFn = onclose;
+  });
+
+  // bind:this target is a plain let on purpose: reading it inside the $effect
+  // must NOT create a dependency (re-running would restore focus mid-session).
+  let dialogEl: HTMLDivElement | null = null;
+
   $effect(() => {
     if (!open) return;
+    const prev = document.activeElement as HTMLElement | null;
+    void tick().then(() => {
+      if (!dialogEl) return;
+      const target =
+        dialogEl.querySelector<HTMLElement>('[autofocus]') ?? dialogEl.querySelector<HTMLElement>(FOCUSABLE);
+      (target ?? dialogEl)?.focus();
+    });
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        onclose();
+        closeFn();
+      } else if (e.key === 'Tab' && dialogEl) {
+        const els = [...dialogEl.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+          (el) => el.offsetParent !== null || el === document.activeElement,
+        );
+        if (!els.length) {
+          e.preventDefault();
+          return;
+        }
+        const first = els[0];
+        const last = els[els.length - 1];
+        const active = document.activeElement;
+        if (e.shiftKey && (active === first || !dialogEl.contains(active))) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && (active === last || !dialogEl.contains(active))) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     document.addEventListener('keydown', onKey, true);
-    return () => document.removeEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('keydown', onKey, true);
+      prev?.focus?.();
+    };
   });
 </script>
 
@@ -43,6 +86,8 @@
       role="dialog"
       aria-modal="true"
       aria-labelledby={labelledby}
+      tabindex="-1"
+      bind:this={dialogEl}
     >
       <button
         type="button"

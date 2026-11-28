@@ -7,7 +7,7 @@
   // assistant row carries its own avatar + model-name label (passed down as
   // `name`), fade+rise 200ms for appended rows only (never on initial load).
   import type { UIMessage } from '$lib/chat/group';
-  import { groupMessages } from '$lib/chat/group';
+  import { groupMessages, type MsgGroup } from '$lib/chat/group';
   import type { RatingsMap } from '$lib/chat-features-api';
   import MessageRow from './MessageRow.svelte';
   import ArrowDown from 'lucide-svelte/icons/arrow-down';
@@ -48,6 +48,52 @@
   };
 
   const groups = $derived(groupMessages(messages));
+
+  // ---------- conversation turns: every user group starts a turn, following
+  // assistant/system groups join it — so the user bubble can be position:
+  // sticky INSIDE its tall turn container (OWUI-style: your question pins to
+  // the top while its long answer scrolls, then the NEXT turn pushes it off).
+  // A day change mid-turn opens a fresh turn so the separator rides along. ---
+  interface Turn {
+    key: string;
+    date: string;
+    user: MsgGroup | null;
+    rest: MsgGroup[];
+  }
+  function dayLabel(ts: number): string {
+    const d = new Date(ts * 1000);
+    const now = new Date();
+    const midnight = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const days = Math.round((midnight(now) - midnight(d)) / 86_400_000);
+    if (days <= 0) return 'Today';
+    if (days === 1) return 'Yesterday';
+    const opts: Intl.DateTimeFormatOptions =
+      days < 7 ? { weekday: 'long' } : { month: 'short', day: 'numeric' };
+    if (d.getFullYear() !== now.getFullYear()) opts.year = 'numeric';
+    return new Intl.DateTimeFormat(undefined, opts).format(d);
+  }
+  const turns = $derived.by((): Turn[] => {
+    const out: Turn[] = [];
+    let prevDay = '';
+    for (const g of groups) {
+      const ts = g.items[0]?.created_at ?? 0;
+      const day = ts ? new Date(ts * 1000).toDateString() : '';
+      const newDay = !!day && day !== prevDay;
+      if (newDay) prevDay = day;
+      const cur = out[out.length - 1];
+      if (g.role === 'user' || !cur || newDay) {
+        out.push({
+          key: 't-' + g.key,
+          date: newDay ? dayLabel(ts) : '',
+          user: g.role === 'user' ? g : null,
+          rest: g.role === 'user' ? [] : [g],
+        });
+      } else {
+        cur.rest.push(g);
+      }
+    }
+    return out;
+  });
 
   // ---------- one open inline editor, moved by the ↑/↓ "edit message" walk
   // (Composer dispatches `chatgo:edit-message` {direction} on the window when
@@ -202,57 +248,63 @@
   ontouchmove={releaseFromTouch}
   onkeydown={releaseFromKey}
 >
-  <div class="mx-auto flex w-full max-w-[48rem] flex-col gap-6 px-4 pb-8 pt-7">
-    {#each groups as g (g.key)}
-      {#if g.role === 'user'}
-        <div class="flex min-w-0 flex-col items-end gap-2.5">
-          {#each g.items as m (m.id)}
-            <!-- w-full: without it this wrapper shrink-wraps to the bubble's
-                 own max-content, and .bubble's max-width:92% then resolves
-                 against the text's own width — clipping 8% and forcing a
-                 wrap one word early. -->
-            <div class="w-full min-w-0 max-w-full {riseClass(m.id)}">
-              <MessageRow
-                message={m}
-                {busy}
-                editing={editingId === m.id}
-                rating={ratings?.[m.id] ?? null}
-                versions={versionsOf(m)}
-                {onretry}
-                {oncontinue}
-                {onedit}
-                oneditopen={(msg) => (editingId = msg.id)}
-                oneditclose={closeEditor}
-                {onrate}
-                {onratecomment}
-                {onfork}
-                {onversion}
-              />
-            </div>
-          {/each}
-        </div>
-      {:else}
-        <div class="flex min-w-0 flex-col gap-5">
-          {#each g.items as m (m.id)}
-            <div class="flex min-w-0 flex-col {riseClass(m.id)}">
-              <MessageRow
-                message={m}
-                {busy}
-                name={wordmark}
-                rating={ratings?.[m.id] ?? null}
-                versions={versionsOf(m)}
-                {onretry}
-                {oncontinue}
-                {onedit}
-                {onrate}
-                {onratecomment}
-                {onfork}
-                {onversion}
-              />
-            </div>
-          {/each}
-        </div>
-      {/if}
+  <div class="mx-auto flex w-full max-w-[48rem] flex-col gap-6 px-4 pb-8 pt-3">
+    {#each turns as t (t.key)}
+      <section class="turn flex min-w-0 flex-col gap-6">
+        {#if t.date}
+          <div class="daysep"><span>{t.date}</span></div>
+        {/if}
+        {#if t.user}
+          <div class="pin flex min-w-0 flex-col items-end gap-2.5">
+            {#each t.user.items as m (m.id)}
+              <!-- w-full: without it this wrapper shrink-wraps to the bubble's
+                   own max-content, and .bubble's max-width:92% then resolves
+                   against the text's own width — clipping 8% and forcing a
+                   wrap one word early. -->
+              <div class="w-full min-w-0 max-w-full {riseClass(m.id)}">
+                <MessageRow
+                  message={m}
+                  {busy}
+                  editing={editingId === m.id}
+                  rating={ratings?.[m.id] ?? null}
+                  versions={versionsOf(m)}
+                  {onretry}
+                  {oncontinue}
+                  {onedit}
+                  oneditopen={(msg) => (editingId = msg.id)}
+                  oneditclose={closeEditor}
+                  {onrate}
+                  {onratecomment}
+                  {onfork}
+                  {onversion}
+                />
+              </div>
+            {/each}
+          </div>
+        {/if}
+        {#each t.rest as g (g.key)}
+          <div class="flex min-w-0 flex-col gap-5">
+            {#each g.items as m (m.id)}
+              <div class="flex min-w-0 flex-col {riseClass(m.id)}">
+                <MessageRow
+                  message={m}
+                  {busy}
+                  name={wordmark}
+                  rating={ratings?.[m.id] ?? null}
+                  versions={versionsOf(m)}
+                  {onretry}
+                  {oncontinue}
+                  {onedit}
+                  {onrate}
+                  {onratecomment}
+                  {onfork}
+                  {onversion}
+                />
+              </div>
+            {/each}
+          </div>
+        {/each}
+      </section>
     {/each}
   </div>
 
@@ -275,6 +327,34 @@
 </div>
 
 <style>
+  /* OWUI-style: the user bubble pins to the top of the scroll area while its
+     answer scrolls past; released when the next turn climbs up underneath.
+     --bg keeps it opaque over content sliding below. */
+  .pin {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    padding-top: 6px;
+    background: var(--bg, #212121);
+  }
+
+  /* date separator: quiet centered label between conversation days */
+  .daysep {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2px 0 0;
+  }
+  .daysep span {
+    font-size: 0.6875rem;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+    color: var(--muted, #a8a8a8);
+    background: var(--panel, #2f2f2f);
+    border-radius: 999px;
+    padding: 0.15rem 0.6rem;
+  }
+
   /* appended rows fade + rise 200ms; initial load never animates (§9) */
   .rise {
     animation: row-rise 200ms ease-out both;

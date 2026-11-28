@@ -41,6 +41,9 @@
   import FileText from 'lucide-svelte/icons/file-text';
   import X from 'lucide-svelte/icons/x';
   import LoaderCircle from 'lucide-svelte/icons/loader-circle';
+  import RotateCw from 'lucide-svelte/icons/rotate-cw';
+  import ImageIcon from 'lucide-svelte/icons/image';
+  import Paperclip from 'lucide-svelte/icons/paperclip';
 
   const MAX_IMAGES = 4;
   const MAX_BYTES = 20 * 1024 * 1024;
@@ -77,35 +80,52 @@
     error?: string;
     /** inline text-file content (read client-side); present only on text chips */
     text?: string;
+    /** original File kept for retry; null on queue-restored chips (bytes already server-side) */
+    file: File | null;
+    /** upload percent 0-100 while status === 'uploading' */
+    progress?: number;
   }
 
   let {
     chat,
     busy = false,
+    stopping = false,
     queue = [],
     temporary = false,
     onsend,
     onstop,
     onupdated,
     onremovequeued,
+    oneditqueued,
+    onreorderqueue,
     ontemporary,
   }: {
     chat: Chat | null | undefined;
     busy?: boolean;
+    /** stop pressed, waiting for the stream to actually die */
+    stopping?: boolean;
     /** bodies waiting to fire after the current stream settles (ChatView) */
-    queue?: SendMessageBody[];
+    queue?: { body: SendMessageBody; labels: string[] }[];
     /** temporary-chat mode: dashed pill + badge; ChatView deletes on leave */
     temporary?: boolean;
-    onsend: (body: SendMessageBody) => void;
+    onsend: (body: SendMessageBody, labels: string[]) => void;
     onstop: () => void;
     onupdated?: (c: Chat) => void;
     onremovequeued?: (index: number) => void;
+    oneditqueued?: (index: number) => void;
+    onreorderqueue?: (from: number, to: number) => void;
     ontemporary?: (v: boolean) => void;
   } = $props();
 
   let value = $state('');
   let attachments = $state<Attachment[]>([]);
   let dragging = $state(false);
+  // queue drag-reorder bookkeeping
+  let dragIdx = $state(-1);
+  let dropIdx = $state(-1);
+  // whole-window file drag overlay
+  let dropHint = $state(false);
+  let dragDepth = 0;
   // Web-search pill is sticky: once you turn it on it stays on for the next
   // message, chat switch and page reload until you turn it off again.
   let searchOn = $state(lsGet(LS_KEYS.composerSearch) === '1');
@@ -138,13 +158,21 @@
     const offHelp = onShortcut('shift+?', () => (shortcutsOpen = !shortcutsOpen));
     const offHelp2 = onShortcut('?', () => (shortcutsOpen = !shortcutsOpen));
     const offReqFocus = () => ta?.focus();
+    const onFill = (ev: Event) => {
+      const d = (ev as CustomEvent).detail as
+        | { content?: string; images?: { file_id: string }[]; labels?: string[] }
+        | undefined;
+      if (d) fillComposer(d);
+    };
     window.addEventListener('chatgo:focus-composer', offReqFocus);
+    window.addEventListener('chatgo:composer-fill', onFill);
     return () => {
       offSend();
       offFocus();
       offHelp();
       offHelp2();
       window.removeEventListener('chatgo:focus-composer', offReqFocus);
+      window.removeEventListener('chatgo:composer-fill', onFill);
     };
   });
 
@@ -297,9 +325,8 @@
       toast('Images are still uploading…', 'info');
       return;
     }
-    const images = attachments
-      .filter((a) => a.status === 'done' && a.fileId)
-      .map((a) => ({ file_id: a.fileId as string }));
+    const doneImgs = attachments.filter((a) => a.status === 'done' && a.fileId);
+    const images = doneImgs.map((a) => ({ file_id: a.fileId as string }));
     // Inline text files ride inside the message body as fenced blocks, so
     // they survive reload/branching and are searchable — no server storage.
     let content = text;
@@ -308,11 +335,14 @@
       const fence = a.text.includes('```') ? '````' : '```';
       content += `\n\nAttached file ${a.name}:\n${fence}\n${a.text}\n${fence}`;
     }
-    onsend({
-      content,
-      images: images.length ? images : undefined,
-      search: capabilities.search && searchOn ? true : undefined,
-    });
+    onsend(
+      {
+        content,
+        images: images.length ? images : undefined,
+        search: capabilities.search && searchOn ? true : undefined,
+      },
+      doneImgs.map((a) => a.name),
+    );
     value = '';
     slashOpen = false;
     slashDismissed = null;
@@ -336,6 +366,27 @@
     }
   }
 
+  /** (Re)start the upload for one chip; `att` MUST be the array proxy so the
+   *  mutations propagate. */
+  function uploadAtt(att: Attachment): void {
+    if (!att.file) return;
+    att.status = 'uploading';
+    att.progress = 0;
+    api
+      .uploadFile(att.file, chat?.id, (p) => {
+        att.progress = p;
+      })
+      .then((meta) => {
+        att.status = 'done';
+        att.fileId = meta.id;
+      })
+      .catch((err: unknown) => {
+        att.status = 'error';
+        att.error = String((err as Error)?.message ?? 'upload failed');
+        toast(`Upload failed: ${att.error}`, 'error');
+      });
+  }
+
   function addImage(f: File): void {
     if (attachments.length >= MAX_IMAGES) {
       toast(`Max ${MAX_IMAGES} images per message`, 'error');
@@ -351,20 +402,11 @@
       size: f.size,
       previewUrl: URL.createObjectURL(f),
       status: 'uploading',
+      progress: 0,
+      file: f,
     };
     attachments.push(att);
-    const proxy = attachments[attachments.length - 1];
-    api
-      .uploadFile(f, chat?.id)
-      .then((meta) => {
-        proxy.status = 'done';
-        proxy.fileId = meta.id;
-      })
-      .catch((err: unknown) => {
-        proxy.status = 'error';
-        proxy.error = String((err as Error)?.message ?? 'upload failed');
-        toast(`Upload failed: ${proxy.error}`, 'error');
-      });
+    uploadAtt(attachments[attachments.length - 1]);
   }
 
   async function addTextFile(f: File): Promise<void> {
@@ -385,6 +427,7 @@
         previewUrl: '', // text chips render an icon, not a thumbnail
         status: 'done',
         text,
+        file: null,
       });
     } catch {
       toast(`Could not read ${f.name}`, 'error');
@@ -410,6 +453,80 @@
     if (e.dataTransfer?.files?.length) {
       e.preventDefault();
       addFiles(e.dataTransfer.files);
+    }
+  }
+
+  /** Queue row → editor: refill the textarea and restore the image chips.
+   *  Restored chips carry no File — the bytes already live server-side, so
+   *  only fileId + label round-trip (never auto-sends). */
+  function fillComposer(d: {
+    content?: string;
+    images?: { file_id: string }[];
+    labels?: string[];
+  }): void {
+    value = d.content ?? '';
+    (d.images ?? []).forEach((img, k) => {
+      attachments.push({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        name: d.labels?.[k] || 'image',
+        size: 0,
+        previewUrl: '',
+        status: 'done',
+        fileId: img.file_id,
+        file: null,
+      });
+    });
+    requestAnimationFrame(() => {
+      ta?.focus();
+      ta?.setSelectionRange(value.length, value.length); // caret at end
+    });
+  }
+
+  // whole-window file drag: depth counter so nested dragenter/dragleave pairs
+  // don't flicker the overlay; armed only when the payload carries Files.
+  $effect(() => {
+    const filesDrag = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files');
+    const onEnter = (e: DragEvent) => {
+      if (!filesDrag(e)) return;
+      dragDepth++;
+      dropHint = true;
+    };
+    const onOver = (e: DragEvent) => {
+      if (filesDrag(e)) e.preventDefault();
+    };
+    const onLeave = (e: DragEvent) => {
+      if (!filesDrag(e)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (!dragDepth) dropHint = false;
+    };
+    const onWinDrop = (e: DragEvent) => {
+      if (!filesDrag(e)) return;
+      e.preventDefault(); // veil normally handles the drop; stop stray file-navigation
+      dragDepth = 0;
+      dropHint = false;
+    };
+    window.addEventListener('dragenter', onEnter);
+    window.addEventListener('dragover', onOver);
+    window.addEventListener('dragleave', onLeave);
+    window.addEventListener('drop', onWinDrop);
+    return () => {
+      window.removeEventListener('dragenter', onEnter);
+      window.removeEventListener('dragover', onOver);
+      window.removeEventListener('dragleave', onLeave);
+      window.removeEventListener('drop', onWinDrop);
+      dragDepth = 0;
+      dropHint = false;
+    };
+  });
+
+  function onVeilDrop(e: DragEvent): void {
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepth = 0;
+    dropHint = false;
+    if (e.dataTransfer?.files?.length) {
+      addFiles(e.dataTransfer.files);
+      ta?.focus();
     }
   }
 
@@ -675,8 +792,37 @@
           Queued · {queue.length}
         </p>
         {#each queue as item, i (i)}
-          <div class="qrow" role="listitem">
-            <span class="min-w-0 flex-1 truncate text-[13px]" style="color:var(--text)">{item.content}</span>
+          <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_static_element_interactions -->
+          <div
+            class="qrow"
+            class:qtarget={dragIdx >= 0 && dragIdx !== i && dropIdx === i}
+            role="listitem"
+            draggable="true"
+            ondragstart={() => (dragIdx = i)}
+            ondragover={(e) => {
+              e.preventDefault();
+              dropIdx = i;
+            }}
+            ondrop={(e) => {
+              e.preventDefault();
+              if (dragIdx >= 0 && dragIdx !== i) onreorderqueue?.(dragIdx, i);
+              dragIdx = -1;
+              dropIdx = -1;
+            }}
+            ondragend={() => {
+              dragIdx = -1;
+              dropIdx = -1;
+            }}
+          >
+            <button type="button" class="qtext" title="Edit in composer" onclick={() => oneditqueued?.(i)}>
+              <span class="min-w-0 flex-1 truncate text-[13px]" style="color:var(--text)">{item.body.content}</span>
+            </button>
+            {#if item.body.images?.length}
+              <span class="qimg" title={item.labels.join(', ')}>
+                <ImageIcon size={11} />
+                {item.body.images.length}
+              </span>
+            {/if}
             <button
               type="button"
               class="attx"
@@ -707,16 +853,25 @@
         <div class="mb-1.5 flex flex-col items-start gap-1.5">
           {#each attachments as a (a.id)}
             <div class="att">
-              {#if a.text !== undefined}
-                <FileText size={20} style="color:var(--muted); flex:none" />
-              {:else}
+              {#if a.previewUrl}
                 <img src={a.previewUrl} alt={a.name} />
+              {:else}
+                <FileText size={20} style="color:var(--muted); flex:none" />
               {/if}
               <span class="attname">{a.name}</span>
               {#if a.status === 'uploading'}
                 <LoaderCircle size={13} class="animate-spin" style="color:var(--muted); flex:none" />
+                <span class="attprog">{a.progress ?? 0}%</span>
               {:else if a.status === 'error'}
-                <span class="text-[11px] font-bold" style="color:var(--danger); flex:none">!</span>
+                <button
+                  type="button"
+                  class="attr"
+                  title="Retry upload"
+                  aria-label="Retry upload"
+                  onclick={() => uploadAtt(a)}
+                >
+                  <RotateCw size={12} />
+                </button>
               {/if}
               <button type="button" class="attx" title="Remove" aria-label="Remove {a.name}" onclick={() => removeAttachment(a)}>
                 <X size={12} />
@@ -841,8 +996,19 @@
           <!-- stop circle appears mid-stream; the send circle keeps its
                up-arrow and queues while busy -->
           {#if busy}
-            <button type="button" class="stopbtn" title="Stop generating" aria-label="Stop generating" onclick={onstop}>
-              <Square size={11} fill="currentColor" />
+            <button
+              type="button"
+              class="stopbtn"
+              title={stopping ? 'Stopping…' : 'Stop generating'}
+              aria-label={stopping ? 'Stopping generation' : 'Stop generating'}
+              disabled={stopping}
+              onclick={onstop}
+            >
+              {#if stopping}
+                <LoaderCircle size={13} class="animate-spin" />
+              {:else}
+                <Square size={11} fill="currentColor" />
+              {/if}
             </button>
           {/if}
           <button
@@ -858,6 +1024,21 @@
         </div>
       </div>
     </div>
+
+    {#if dropHint}
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_static_element_interactions -->
+      <div
+        class="dropveil"
+        ondragover={(e) => e.preventDefault()}
+        ondrop={onVeilDrop}
+      >
+        <div class="dropcard">
+          <Paperclip size={22} style="color:var(--acc, var(--accent, #ffffff))" />
+          <p class="text-sm font-medium" style="color:var(--text)">Drop files to attach</p>
+          <p class="text-xs" style="color:var(--muted)">images inline · text files ride inside the message</p>
+        </div>
+      </div>
+    {/if}
 
     <p class="mt-1.5 px-1 text-[11px]" style="color:var(--faint, #6e6e6e)">
       {#if escHint}
@@ -906,7 +1087,8 @@
     border-color: color-mix(in srgb, var(--muted, #a8a8a8) 45%, transparent);
   }
 
-  /* queued-send row: compact --panel-2 line above the composer */
+  /* queued-send row: compact --panel-2 line above the composer; drag to
+     reorder, click the text to hand it back to the composer */
   .qrow {
     display: flex;
     align-items: center;
@@ -914,6 +1096,40 @@
     border-radius: 0.625rem;
     background: var(--panel-2, #3a3a3a);
     padding: 0.3rem 0.4rem 0.3rem 0.65rem;
+    cursor: grab;
+  }
+  .qrow.qtarget {
+    outline: 1px dashed color-mix(in srgb, var(--acc, var(--accent, #ffffff)) 45%, transparent);
+    outline-offset: 1px;
+  }
+  .qtext {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    align-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: 0.375rem;
+    background: transparent;
+    font: inherit;
+    text-align: left;
+    cursor: text;
+    transition: background 120ms ease;
+  }
+  .qtext:hover {
+    background: var(--fill-hover, rgb(255 255 255 / 0.065));
+  }
+  .qimg {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 0.2rem;
+    padding: 0.05rem 0.35rem;
+    border-radius: 999px;
+    background: var(--panel, #2f2f2f);
+    color: var(--muted, #a8a8a8);
+    font-size: 0.625rem;
+    font-variant-numeric: tabular-nums;
   }
 
   /* attachment chip: rounded-lg --panel-2 row, 28px thumb (§6) */
@@ -958,6 +1174,27 @@
   }
   .attx:hover {
     color: var(--text);
+    background: var(--fill-hover, rgb(255 255 255 / 0.065));
+  }
+  .attprog {
+    flex: none;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted, #a8a8a8);
+  }
+  /* failed-chip retry: attx hover recipe, danger ink */
+  .attr {
+    display: inline-flex;
+    flex: none;
+    padding: 0.2rem;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--danger, #e5484d);
+    cursor: pointer;
+    transition: background 120ms ease;
+  }
+  .attr:hover {
     background: var(--fill-hover, rgb(255 255 255 / 0.065));
   }
 
@@ -1085,6 +1322,14 @@
     background: var(--fill-hover, rgb(255 255 255 / 0.065));
     color: var(--accent, #ffffff);
   }
+  .stopbtn:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+  .stopbtn:disabled:hover {
+    background: var(--panel-2, #3a3a3a);
+    color: var(--text);
+  }
 
   /* temporary-chat switch (footer): mini track + on-state accent badge */
   .tempbtn {
@@ -1168,6 +1413,45 @@
   }
   @media (prefers-reduced-motion: reduce) {
     .eschip {
+      animation: none;
+    }
+  }
+
+  /* whole-window file-drop veil */
+  .dropveil {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: color-mix(in srgb, var(--bg) 72%, transparent);
+    backdrop-filter: blur(2px);
+    -webkit-backdrop-filter: blur(2px);
+    animation: veil-in 120ms ease-out;
+  }
+  .dropcard {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 2rem 2.75rem;
+    border-radius: 1rem;
+    border: 2px dashed color-mix(in srgb, var(--acc, var(--accent, #ffffff)) 45%, transparent);
+    background: color-mix(in srgb, var(--panel, #2f2f2f) 88%, transparent);
+    box-shadow: var(--shadow-menu, 0 8px 28px rgb(0 0 0 / 0.45));
+    text-align: center;
+  }
+  @keyframes veil-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dropveil {
       animation: none;
     }
   }

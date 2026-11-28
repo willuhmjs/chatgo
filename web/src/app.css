@@ -207,10 +207,13 @@ body {
     color 160ms ease;
 }
 
-/* One quiet focus ring to rule them all — components that care override. */
+/* One quiet focus ring to rule them all — components that care override.
+   :where() keeps specificity at zero so scoped overrides still win; the
+   generic :focus-visible fallback covers non-listed focusables (dialogs). */
+:where(button, a, input, textarea, select, [tabindex]):focus-visible,
 :focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--acc) 55%, transparent);
-  outline-offset: 1px;
+  outline: 2px solid color-mix(in srgb, var(--acc, var(--accent, #6366f1)) 70%, transparent);
+  outline-offset: 2px;
 }
 
 /* <kbd> chips (About modal, shortcuts help) ride the token palette. */

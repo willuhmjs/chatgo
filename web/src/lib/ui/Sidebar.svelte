@@ -8,7 +8,8 @@
   import { session, logout } from '$lib/session.svelte.js';
   import { theme, toggleTheme } from '$lib/theme.svelte.js';
   import { brand } from '$lib/brand.svelte.js';
-  import { push } from '$lib/toast.svelte.js';
+  import { push, dismiss } from '$lib/toast.svelte.js';
+  import { fly } from 'svelte/transition';
   import { ApiError } from '$lib/api';
   import { confirmDialog } from '$lib/ui/confirm.svelte.js';
   import { groupByDay, timeAgo } from '$lib/ui/chat-grouping';
@@ -103,6 +104,11 @@
   let newFolderName = $state('');
 
   let navEl = $state<HTMLElement | undefined>();
+
+  // drag-to-folder (and drag-to-unfile via the nav 'root' zone) + row exit
+  const ROOT_ZONE = 'root';
+  let draggingId = $state<string | null>(null);
+  let dropZone = $state<string | null>(null);
 
   function loadCollapsedFolders(): Set<string> {
     try {
@@ -247,16 +253,73 @@
 
   // Archive/restore: the row leaves the current lane immediately (server
   // truth: archived chats drop out of the active list and vice versa).
+  // One-click archive is the soft-delete → offers Undo (unarchive + refetch).
   async function toggleArchive(c: Chat) {
+    const wasArchivedView = archivedView;
     try {
-      if (archivedView) await api.unarchiveChat(c.id);
+      if (wasArchivedView) await api.unarchiveChat(c.id);
       else await api.archiveChat(c.id);
       chats = chats.filter((x) => x.id !== c.id);
       total = Math.max(0, total - 1);
-      if (!archivedView && activeId === c.id) navigate('/');
-      push(archivedView ? 'Chat restored' : 'Chat archived', 'success');
+      if (!wasArchivedView && activeId === c.id) navigate('/');
+      if (wasArchivedView) {
+        push('Chat restored', 'success');
+        return;
+      }
+      let tid = 0;
+      tid = push('Chat archived', 'success', 0, {
+        label: 'Undo',
+        run: () => {
+          dismiss(tid);
+          void api
+            .unarchiveChat(c.id)
+            .then(() => loadChats(1))
+            .catch((e) => push(e instanceof ApiError ? e.message : 'Undo failed', 'error'));
+        },
+      });
     } catch (e) {
       push(e instanceof ApiError ? e.message : 'Update failed', 'error');
+    }
+  }
+
+  // ----- drag chat rows → folders / unfile -----
+  function onRowDragStart(e: DragEvent, id: string) {
+    draggingId = id;
+    if (e.dataTransfer) {
+      e.dataTransfer.setData('text/chatgo-chat', id);
+      e.dataTransfer.effectAllowed = 'move';
+    }
+  }
+  function onRowDragEnd() {
+    draggingId = null;
+    dropZone = null;
+  }
+  function onZoneDragOver(e: DragEvent, zone: string, stop = false) {
+    if (!e.dataTransfer?.types.includes('text/chatgo-chat')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    if (stop) e.stopPropagation();
+    dropZone = zone;
+  }
+  function onZoneDragLeave(zone: string) {
+    if (dropZone === zone) dropZone = null;
+  }
+  async function onZoneDrop(e: DragEvent, folderId: string | null, stop = false) {
+    if (!e.dataTransfer?.types.includes('text/chatgo-chat')) return;
+    e.preventDefault();
+    if (stop) e.stopPropagation();
+    dropZone = null;
+    const id = e.dataTransfer.getData('text/chatgo-chat');
+    if (!id) return;
+    const cur = chats.find((x) => x.id === id);
+    if ((cur?.folder_id ?? null) === folderId) return;
+    try {
+      await api.setChatFolder(id, folderId);
+      // local mirror = same patch commitMove uses (move-to-folder code path)
+      chats = chats.map((x) => (x.id === id ? { ...x, folder_id: folderId } : x));
+      push('Moved', 'success', 1800);
+    } catch (e2) {
+      push(e2 instanceof ApiError ? e2.message : 'Move failed', 'error');
     }
   }
 
@@ -442,10 +505,17 @@
         />
       </form>
     {:else}
+      <!-- svelte-ignore a11y_no_static_element_interactions -- drag is a mouse
+           affordance; the row menu remains the keyboard-operable equivalent -->
       <div
         class="chat-row group flex h-9 items-center rounded-lg {activeId === c.id
           ? 'bg-[var(--acc-tint)] text-[var(--acc)]'
           : 'text-[var(--muted)] hover:bg-[var(--fill-hover)] hover:text-[var(--text)]'}"
+        class:dragging={draggingId === c.id}
+        draggable="true"
+        ondragstart={(e) => onRowDragStart(e, c.id)}
+        ondragend={onRowDragEnd}
+        out:fly={{ x: -8, opacity: 0, duration: 150 }}
       >
         <a
           data-row
@@ -649,11 +719,18 @@
     <div class="min-h-0 flex-1"></div>
   {:else if !rail}
     <!-- nav -->
+    <!-- nav doubles as the "unfiled" drop zone (folderId=null) -->
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -- drop
+         target only; all actions stay on real buttons/links inside -->
     <nav
       bind:this={navEl}
       class="min-h-0 flex-1 overflow-y-auto px-2 pb-2"
+      class:fdrop={dropZone === ROOT_ZONE}
       aria-label="Chats"
       onkeydown={onNavKeys}
+      ondragover={(e) => onZoneDragOver(e, ROOT_ZONE)}
+      ondragleave={() => onZoneDragLeave(ROOT_ZONE)}
+      ondrop={(e) => void onZoneDrop(e, null)}
     >
       {#if loading && !hasAny}
         <div class="space-y-2.5 px-1.5 pt-3">
@@ -889,7 +966,15 @@
         />
       </form>
     {:else}
-      <div class="group flex h-9 items-center rounded-lg transition-colors hover:bg-[var(--fill-hover)]">
+      <!-- svelte-ignore a11y_no_static_element_interactions -- drop target for
+           dragged chat rows; toggle/expand stays on the real button inside -->
+      <div
+        class="group flex h-9 items-center rounded-lg transition-colors hover:bg-[var(--fill-hover)]"
+        class:fdrop={dropZone === f.id}
+        ondragover={(e) => onZoneDragOver(e, f.id, true)}
+        ondragleave={() => onZoneDragLeave(f.id)}
+        ondrop={(e) => void onZoneDrop(e, f.id, true)}
+      >
         <button
           data-row
           type="button"
@@ -1039,5 +1124,14 @@
     .chat-sidebar {
       transition: none;
     }
+  }
+
+  /* drag affordances: ghosted source row + ring on the hovered drop target */
+  .dragging {
+    opacity: 0.45;
+  }
+  .fdrop {
+    box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--acc) 55%, transparent);
+    border-radius: inherit;
   }
 </style>

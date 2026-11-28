@@ -8,6 +8,7 @@
   import { initShortcuts, onShortcut } from '$lib/shortcuts.svelte.js';
   import { bootstrap, isAdmin, isOnboardDismissed, session, shouldOnboard } from '$lib/session.svelte.js';
   import { brandName, loadBrand } from '$lib/brand.svelte.js';
+  import { push as pushToast } from '$lib/toast.svelte.js';
   import { load as loadModelPrefs } from '$lib/chat/model-prefs.svelte.js';
   import { refreshCapabilities } from '$lib/chat/state.svelte.js';
   import { bootAccent } from '$lib/accent-sync.svelte.js';
@@ -37,11 +38,31 @@
   import VoiceCall from '$lib/chat/VoiceCall.svelte';
   import InstallBanner from '$lib/ui/InstallBanner.svelte';
 
-  import { Compass, Menu, Plus, X } from 'lucide-svelte';
+  import { CloudOff, Compass, Menu, Plus, X } from 'lucide-svelte';
 
   const route = $derived(currentRoute());
   // auth + public pages render bare (no app chrome)
   const bare = $derived(['login', 'register', 'welcome', 'onboarding', 'share', 'note'].includes(route.name));
+
+  // ----- online/offline (chrome only; bare pages never show it) -----
+  let online = $state(navigator.onLine);
+  $effect(() => {
+    const on = () => {
+      online = true;
+      window.dispatchEvent(new CustomEvent('chatgo:online-state', { detail: { online: true } }));
+      pushToast('Back online', 'success', 2000);
+    };
+    const off = () => {
+      online = false;
+      window.dispatchEvent(new CustomEvent('chatgo:online-state', { detail: { online: false } }));
+    };
+    window.addEventListener('online', on);
+    window.addEventListener('offline', off);
+    return () => {
+      window.removeEventListener('online', on);
+      window.removeEventListener('offline', off);
+    };
+  });
 
   // ----- sidebar state -----
   const COLLAPSE_KEY = 'chatgo:sidebar-collapsed';
@@ -253,6 +274,17 @@
     <Share token={route.params.token} />
   {/if}
 {:else}
+  <!-- Route-change tick: pushState nav is instant, so this is a ≤400ms
+       confirmation streak (not a fake loader); re-keyed per full path. -->
+  {#key route.path}
+    <div class="route-bar" aria-hidden="true"></div>
+  {/key}
+  {#if !online}
+    <div class="offline-bar" role="status">
+      <CloudOff size={13} />
+      <span>Offline — changes will wait until you're back</span>
+    </div>
+  {/if}
   <div class="flex h-full overflow-hidden">
     <Sidebar
       {rail}
@@ -367,3 +399,72 @@
 <Toasts />
 <CommandPalette />
 <AboutModal />
+
+<style>
+  /* Route-change tick: quick 8%→80% streak then fade; total ≤ 400ms.
+     Pure CSS — remounting via {#key route.path} restarts the animation. */
+  .route-bar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    height: 2px;
+    z-index: 60;
+    pointer-events: none;
+    background: linear-gradient(90deg, color-mix(in srgb, var(--acc) 55%, transparent), var(--acc));
+    animation: route-run 380ms ease-out forwards;
+  }
+  @keyframes route-run {
+    0% {
+      width: 8%;
+      opacity: 1;
+    }
+    60% {
+      width: 80%;
+      opacity: 1;
+    }
+    100% {
+      width: 82%;
+      opacity: 0;
+    }
+  }
+  /* Reduced motion: opacity pulse only, no width travel (beats the global
+     0.01ms kill-switch via !important so the confirmation still reads). */
+  @media (prefers-reduced-motion: reduce) {
+    .route-bar {
+      width: 100%;
+      animation: route-pulse 300ms ease-out forwards !important;
+    }
+    @keyframes route-pulse {
+      0% {
+        opacity: 0;
+      }
+      30% {
+        opacity: 1;
+      }
+      100% {
+        opacity: 0;
+      }
+    }
+  }
+
+  /* Offline strip — slim, full-bleed, amber-tinted; sits under the route
+     tick and above all content. Non-interactive (pointer-events none) so it
+     never blocks the UI while conditions are bad. */
+  .offline-bar {
+    position: fixed;
+    top: 2px; /* clear the route tick */
+    left: 0;
+    right: 0;
+    z-index: 55;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 4px 12px;
+    font-size: 12px;
+    color: var(--text);
+    background: color-mix(in srgb, #f59e0b 12%, var(--panel));
+    border-bottom: 1px solid color-mix(in srgb, #f59e0b 35%, var(--border));
+    pointer-events: none;
+  }
+</style>
