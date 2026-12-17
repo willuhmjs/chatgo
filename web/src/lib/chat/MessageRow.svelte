@@ -27,10 +27,19 @@ import Globe from 'lucide-svelte/icons/globe';
   import ThumbsUp from 'lucide-svelte/icons/thumbs-up';
   import ThumbsDown from 'lucide-svelte/icons/thumbs-down';
   import GitBranch from 'lucide-svelte/icons/git-branch';
+  import GitCompare from 'lucide-svelte/icons/git-compare';
+  import Check from 'lucide-svelte/icons/check';
   import TextCursorInput from 'lucide-svelte/icons/text-cursor-input';
   import { copyText, domainOf, fmtClock, fmtDateTime } from '$lib/chatview-api';
   import { safeHref } from '$lib/safe-url';
-  import { speechSupported, speech, toggleSpeak } from '$lib/chat/state.svelte.js';
+  import {
+    speechSupported,
+    speech,
+    toggleSpeak,
+    models,
+    modelsByProvider,
+    modelKey,
+  } from '$lib/chat/state.svelte.js';
   import { push as toast } from '$lib/toast.svelte.js';
 
   let {
@@ -49,6 +58,7 @@ import Globe from 'lucide-svelte/icons/globe';
     onfork,
     onversion,
     oncontinue,
+    oncompare,
   }: {
     message: UIMessage;
     busy?: boolean;
@@ -70,6 +80,8 @@ import Globe from 'lucide-svelte/icons/globe';
     onversion?: (m: UIMessage, dir: -1 | 1) => void;
     /** continue an assistant answer (OWUI "Continue Response") */
     oncontinue?: (m: UIMessage) => void;
+    /** compare: re-answer this turn's user message with another model */
+    oncompare?: (m: UIMessage, ref: { provider_id: string; model_id: string }) => void;
   } = $props();
 
   let editText = $state('');
@@ -102,8 +114,34 @@ import Globe from 'lucide-svelte/icons/globe';
     if (commentOpen) void tick().then(() => commentTa?.focus());
   });
 
-  function rateUp(): void {
-    commentOpen = false;
+  // Compare menu (OWUI compare-within-chat): pick another synced model and the
+  // turn's user message is answered again as a sibling version produced by it.
+  // Needs a persisted row with a user parent + a second model to compare with.
+  let compareOpen = $state(false);
+  let compareWrap = $state<HTMLElement | null>(null);
+  const comparable = $derived(
+    !!oncompare && !isLocalId(message.id) && !!message.parent_id && models.items.length > 1,
+  );
+  $effect(() => {
+    if (!compareOpen) return;
+    const onDocDown = (e: Event) => {
+      if (!compareWrap?.contains(e.target as Node)) compareOpen = false;
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        compareOpen = false;
+      }
+    };
+    window.addEventListener('mousedown', onDocDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDocDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  });
+
+  function rateUp(): void {    commentOpen = false;
     onrate?.(message, 1);
   }
   function rateDown(): void {
@@ -427,7 +465,7 @@ import Globe from 'lucide-svelte/icons/globe';
 
       {#if !message.streaming}
         <!-- hover action bar BELOW the text: pager · copy · regenerate · read-aloud (§5) -->
-        <div class="acts" class:rated={!!rating || commentOpen}>
+        <div class="acts" class:rated={!!rating || commentOpen || compareOpen}>
           {@render pagerUI()}
           <IconButton title="Copy" onclick={doCopy}><Copy size={15} /></IconButton>
           {#if !busy}
@@ -439,6 +477,38 @@ import Globe from 'lucide-svelte/icons/globe';
                 <TextCursorInput size={15} />
               </IconButton>
             {/if}
+          {/if}
+          {#if comparable && !busy}
+            <span class="cmpme" bind:this={compareWrap}>
+              <IconButton title="Compare with another model" active={compareOpen} onclick={() => (compareOpen = !compareOpen)}>
+                <GitCompare size={15} />
+              </IconButton>
+              {#if compareOpen}
+                <div class="comparepop" role="dialog" aria-label="Answer this turn with another model">
+                  <p class="cmphead">Answer this turn with…</p>
+                  <div class="cmpscroll">
+                    {#each modelsByProvider() as g (g.id)}
+                      <p class="cmpprov">{g.label}</p>
+                      {#each g.models as mm (modelKey(mm))}
+                        <button
+                          type="button"
+                          class="cmpitem"
+                          onclick={() => {
+                            compareOpen = false;
+                            oncompare?.(message, { provider_id: mm.provider_id, model_id: mm.model_id });
+                          }}
+                        >
+                          <span class="min-w-0 flex-1 truncate">{mm.display || mm.model_id}</span>
+                          {#if mm.provider_id === message.provider_id && mm.model_id === message.model_id}
+                            <Check size={13} style="color:var(--acc, var(--accent))" />
+                          {/if}
+                        </button>
+                      {/each}
+                    {/each}
+                  </div>
+                </div>
+              {/if}
+            </span>
           {/if}
           {#if speechSupported}
             <IconButton title={speaking ? 'Stop reading' : 'Read aloud'} active={speaking} onclick={() => toggleSpeak(message)}>
@@ -829,6 +899,57 @@ import Globe from 'lucide-svelte/icons/globe';
   .rateme {
     position: relative;
     display: inline-flex;
+  }
+  /* compare model menu: same card family as .ratepop, sits above the bar */
+  .cmpme {
+    position: relative;
+    display: inline-flex;
+  }
+  .comparepop {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 0;
+    z-index: 30;
+    width: 15.5rem;
+    padding: 0.35rem 0.4rem 0.45rem;
+    border-radius: 0.875rem;
+    background: var(--panel, #2f2f2f);
+    box-shadow: var(--shadow-menu, 0 8px 28px rgb(0 0 0 / 0.45));
+    animation: rate-pop 90ms ease-out;
+  }
+  .cmphead {
+    padding: 0.15rem 0.5rem 0.3rem;
+    font-size: 0.6875rem;
+    color: var(--muted, #a8a8a8);
+  }
+  .cmpscroll {
+    max-height: 14rem;
+    overflow-y: auto;
+  }
+  .cmpprov {
+    padding: 0.3rem 0.5rem 0.1rem;
+    font-size: 0.625rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--faint, #6e6e6e);
+  }
+  .cmpitem {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 0.4rem;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    border-radius: 0.5rem;
+    padding: 0.35rem 0.5rem;
+    font-size: 0.78rem;
+    cursor: pointer;
+    text-align: left;
+    transition: background 120ms ease;
+  }
+  .cmpitem:hover {
+    background: var(--panel-2, #3a3a3a);
   }
   .ratepop {
     position: absolute;

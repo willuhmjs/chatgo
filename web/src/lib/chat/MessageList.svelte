@@ -9,6 +9,7 @@
   import type { UIMessage } from '$lib/chat/group';
   import { groupMessages, type MsgGroup } from '$lib/chat/group';
   import type { RatingsMap } from '$lib/chat-features-api';
+  import { findModel } from './state.svelte.js';
   import MessageRow from './MessageRow.svelte';
   import ArrowDown from 'lucide-svelte/icons/arrow-down';
 
@@ -20,6 +21,7 @@
     wordmark = 'ChatGo',
     onretry,
     oncontinue,
+    oncompare,
     onedit,
     onrate,
     onratecomment,
@@ -35,12 +37,19 @@
     wordmark?: string;
     onretry?: (m: UIMessage) => void;
     oncontinue?: (m: UIMessage) => void;
+    /** compare: re-answer this assistant's user turn with another model */
+    oncompare?: (m: UIMessage, ref: { provider_id: string; model_id: string }) => void;
     onedit?: (m: UIMessage, content: string) => void;
     onrate?: (m: UIMessage, value: 1 | -1) => void;
     onratecomment?: (m: UIMessage, comment: string) => void;
     onfork?: (m: UIMessage) => void;
     onversion?: (m: UIMessage, dir: -1 | 1) => void;
   } = $props();
+
+  /** Per-row model label: stamped producing model when known (compare turns
+   *  carry their own), else the chat-level wordmark. */
+  const nameFor = (m: UIMessage): string =>
+    (m.provider_id && findModel(m.provider_id, m.model_id ?? '')?.display) || wordmark;
 
   const versionsOf = (m: UIMessage): { i: number; n: number } | null => {
     const v = versionInfo?.get(m.id);
@@ -292,11 +301,12 @@
                 <MessageRow
                   message={m}
                   {busy}
-                  name={wordmark}
+                  name={nameFor(m)}
                   rating={ratings?.[m.id] ?? null}
                   versions={versionsOf(m)}
                   {onretry}
                   {oncontinue}
+                  {oncompare}
                   {onedit}
                   {onrate}
                   {onratecomment}

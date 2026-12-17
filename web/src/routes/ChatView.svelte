@@ -649,6 +649,28 @@
     void runStream(regenerate(id, m.id, withClientContext({ search, branch: true }), makeHandlers()));
   }
 
+  /** Compare (OWUI "compare models" inside the chat): answer THIS turn's user
+   *  message again with a different model. Server-side this is the sameUser
+   *  sibling flow — no new user row, the answer lands as another child of the
+   *  anchored user turn (paged with ‹ n/m ›, wordmarked with its producing
+   *  model), and the chat's own model is never mutated. */
+  function compareMsg(m: UIMessage, ref: { provider_id: string; model_id: string }): void {
+    if (!id || stream.active || streamMsg || isLocalId(m.id) || !m.parent_id) return;
+    const ph = appendPlaceholder();
+    ph.parent_id = m.parent_id; // sibling under the same user turn
+    ph.provider_id = ref.provider_id; // pre-stamp: wordmark shows it while streaming
+    ph.model_id = ref.model_id;
+    leafId = ph.id;
+    void runStream(
+      regenerate(
+        id,
+        m.parent_id,
+        withClientContext({ branch: true, provider_id: ref.provider_id, model_id: ref.model_id }),
+        makeHandlers(),
+      ),
+    );
+  }
+
   /**
    * Edit a user message → branch. The old user turn and its descendants stay
    * in the tree; a new sibling user turn is persisted (via regenerate from the
@@ -908,6 +930,7 @@
               busy={stream.active}
               onretry={retry}
               oncontinue={continueMsg}
+              oncompare={compareMsg}
               onedit={edit}
               onrate={ratingsOk ? rate : undefined}
               onratecomment={ratingsOk ? saveRatingComment : undefined}
