@@ -39,7 +39,6 @@
     FolderInput,
     FolderOpen,
     FolderPlus,
-    GitCompare,
     Image as ImageIcon,
     Info,
     LogOut,
@@ -651,14 +650,6 @@
           class="grid size-9 place-items-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--fill-hover)] hover:text-[var(--text)] {rowFocus}"
         ><StickyNote class="size-[18px]" /></a>
       </Tooltip>
-      <Tooltip text="Compare models" side="right">
-        <a
-          href="/compare"
-          aria-label="Compare models"
-          onclick={(e) => { e.preventDefault(); navigate('/compare'); }}
-          class="grid size-9 place-items-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--fill-hover)] hover:text-[var(--text)] {rowFocus}"
-        ><GitCompare class="size-[18px]" /></a>
-      </Tooltip>
     </div>
   {:else}
     <div class="flex h-12 shrink-0 items-center gap-0.5 px-2">
@@ -705,7 +696,7 @@
     </div>
     <!-- FE-PAGES: quiet nav rows (same styling as the rows above) -->
     <div class="shrink-0 px-2 pb-1">
-      {#each [['/knowledge', 'Knowledge'], ['/images', 'Images'], ['/notes', 'Notes'], ['/compare', 'Compare']] as [href, label] (href)}
+      {#each [['/knowledge', 'Knowledge'], ['/images', 'Images'], ['/notes', 'Notes']] as [href, label] (href)}
         <a
           href={href}
           onclick={(e) => {
@@ -717,7 +708,7 @@
             ? 'bg-[var(--acc-tint)] text-[var(--acc)]'
             : 'text-[var(--muted)] hover:bg-[var(--fill-hover)] hover:text-[var(--text)]'}"
         >
-          {#if href === '/knowledge'}<BookOpen class="size-4 shrink-0" />{:else if href === '/images'}<ImageIcon class="size-4 shrink-0" />{:else if href === '/compare'}<GitCompare class="size-4 shrink-0" />{:else}<StickyNote class="size-4 shrink-0" />{/if}
+          {#if href === '/knowledge'}<BookOpen class="size-4 shrink-0" />{:else if href === '/images'}<ImageIcon class="size-4 shrink-0" />{:else}<StickyNote class="size-4 shrink-0" />{/if}
           <span>{label}</span>
         </a>
       {/each}
