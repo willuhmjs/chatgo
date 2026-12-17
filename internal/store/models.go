@@ -113,7 +113,7 @@ type Chat struct {
 // ProviderID/ModelID stamp the producing model of an assistant turn
 // (compare mode: one chat, many models); "" on user/system rows and on
 // rows written before the model stamp existed. Thinking is the model's
-// reasoning trace captured from the stream ('' when none); it renders in
+// reasoning trace captured from the stream (” when none); it renders in
 // its own collapsible block, never merged into Content.
 type Message struct {
 	ID          string
