@@ -223,10 +223,15 @@
       if (!firedPending) {
         firedPending = true;
         const pending = takePendingPrompt(id);
-        if (pending)
+        if (pending) {
+          // Home-armed compare (picker ⇄ on the home screen): set this chat's
+          // compare mode BEFORE the auto-send so the opening turn gets both
+          // answers. The chat itself still belongs to its main model.
+          if (pending.compare) compareRef = pending.compare;
           void Promise.resolve().then(() =>
             submit({ content: pending.content, search: pending.search || undefined }),
           );
+        }
       }
     } catch (err) {
       if (seq !== loadSeq) return;

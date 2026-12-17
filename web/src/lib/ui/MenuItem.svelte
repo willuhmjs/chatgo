@@ -8,6 +8,7 @@
     selected = false,
     icon,
     children,
+    class: cls = '',
   }: {
     onclick?: () => void;
     /** close() passed from Dropdown's items snippet. */
@@ -16,6 +17,8 @@
     selected?: boolean;
     icon?: Snippet;
     children: Snippet;
+    /** layout passthrough (e.g. 'min-w-0 flex-1' inside a row with trailing buttons) */
+    class?: string;
   } = $props();
 </script>
 
@@ -23,7 +26,7 @@
   role="menuitem"
   type="button"
   aria-checked={selected || undefined}
-  class="menu-item {danger ? 'menu-danger' : ''}"
+  class="menu-item {danger ? 'menu-danger' : ''} {cls}"
   onclick={() => {
     onclick?.();
     close?.();

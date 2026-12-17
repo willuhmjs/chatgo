@@ -43,7 +43,7 @@
     load as loadModelPrefs,
     setDefault,
   } from '$lib/chat/model-prefs.svelte.js';
-  import { ArrowUp, ChevronDown, Clock, LoaderCircle } from 'lucide-svelte';
+  import { ArrowUp, ChevronDown, Clock, GitCompare, LoaderCircle } from 'lucide-svelte';
   import { firstName } from '$lib/ui/chat-grouping';
 
   // Home motto (OWUI's "instance mottos", client-side): one greeting per day,
@@ -79,6 +79,18 @@
   // localStorage fast-path/offline fallback; the server default_model (once
   // loaded) and the chat-heuristic first pick layer on top in the resolver.
   let selectedId = $state(getHomeModel());
+  // Compare armed on Home (⇄ in the model dropdown): survives into the chat
+  // being created via the pending-prompt handoff (ChatView arms its picker-⇄
+  // from it before the first auto-send).
+  let homeCompare = $state<{ provider_id: string; model_id: string } | null>(null);
+  const homeCompareName = $derived.by(() => {
+    const cmp = homeCompare;
+    if (!cmp) return '';
+    return (
+      models.find((x) => x.provider_id === cmp.provider_id && x.model_id === cmp.model_id)?.display ||
+      cmp.model_id
+    );
+  });
   let userPicked = false; // stop the resolver from overriding an explicit pick
   let modelFilter = $state('');
   let showAllModels = $state(false); // lifts the chat heuristic for the session
@@ -172,6 +184,9 @@
     selectedId = keyOf(m);
     setHomeModel(selectedId);
     void setDefault(selectedId); // server-side default (fire-and-forget)
+    // main model == compare peer is a no-op pair: drop the armed compare
+    if (homeCompare && `${homeCompare.provider_id}:${homeCompare.model_id}` === selectedId)
+      homeCompare = null;
     ta?.focus();
   }
 
@@ -284,7 +299,7 @@
     slashOpen = false;
     slashDismissed = null;
     try {
-      const chat = await startChat(text, model, searchOn);
+      const chat = await startChat(text, model, searchOn, homeCompare ?? undefined);
       navigate(`/c/${chat.id}`);
     } catch (e) {
       push(e instanceof ApiError ? e.message : 'Could not start chat', 'error');
@@ -355,6 +370,10 @@
                 buttonClass="flex h-8 min-w-0 max-w-56 items-center gap-1 rounded-full px-2.5 text-[13px] text-[var(--muted)] transition-colors hover:bg-[var(--panel-2)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-[color-mix(in_srgb,var(--acc)_60%,transparent)] disabled:pointer-events-none disabled:opacity-50"
               >
                 <span class="truncate">{modelsLoading ? 'Loading models…' : model ? model.display || model.model_id : 'no models configured'}</span>
+                {#if homeCompare}
+                  <GitCompare class="size-3 shrink-0" style="color:var(--acc)" aria-hidden="true" />
+                  <span class="shrink truncate" style="color:var(--acc)">{homeCompareName}</span>
+                {/if}
                 <ChevronDown class="size-3.5 shrink-0" />
                 {#snippet items({ close })}
                   <div class="border-b px-1 pb-1.5 pt-0.5" style="border-color:var(--border)">
@@ -376,16 +395,56 @@
                     <p class="px-2.5 py-2 text-xs text-[var(--muted)]">No match.</p>
                   {/if}
                   {#each pickerList.list as m (keyOf(m))}
-                    <MenuItem selected={m.provider_id === model?.provider_id && m.model_id === model?.model_id} onclick={() => pickModel(m)} {close}>
-                      {#snippet icon()}<span class="mdot" style="background:{hueColor(m.provider_id)}" aria-hidden="true"></span>{/snippet}
-                      <span class="flex min-w-0 items-baseline gap-1.5">
-                        <span class="shrink truncate">{m.display || m.model_id}</span>
-                        {#if m.display && m.display !== m.model_id}
-                          <span class="truncate text-[11px] text-[var(--faint)]">{m.model_id}</span>
-                        {/if}
-                      </span>
-                    </MenuItem>
+                    {@const isMain = m.provider_id === model?.provider_id && m.model_id === model?.model_id}
+                    {@const isCmp =
+                      !!homeCompare && homeCompare.provider_id === m.provider_id && homeCompare.model_id === m.model_id}
+                    <div class="flex items-center">
+                      <MenuItem selected={isMain} onclick={() => pickModel(m)} {close} class="min-w-0 flex-1">
+                        {#snippet icon()}<span class="mdot" style="background:{hueColor(m.provider_id)}" aria-hidden="true"></span>{/snippet}
+                        <span class="flex min-w-0 items-baseline gap-1.5">
+                          <span class="shrink truncate">{m.display || m.model_id}</span>
+                          {#if m.display && m.display !== m.model_id}
+                            <span class="truncate text-[11px] text-[var(--faint)]">{m.model_id}</span>
+                          {/if}
+                        </span>
+                      </MenuItem>
+                      <!-- ⇄ always visible: arm compare (first answer also
+                           runs on this model); click again to clear -->
+                      <button
+                        type="button"
+                        class="cmpbtn"
+                        class:on={isCmp}
+                        disabled={isMain}
+                        aria-label={isMain
+                          ? 'Already the chat model'
+                          : isCmp
+                            ? 'Stop comparing with this model'
+                            : 'Compare: also answer every turn with this model'}
+                        aria-pressed={isCmp}
+                        title={isMain
+                          ? 'Already the chat model'
+                          : isCmp
+                            ? 'Stop comparing with this model'
+                            : 'Also answer every turn with this model'}
+                        onclick={() =>
+                          (homeCompare = isCmp
+                            ? null
+                            : { provider_id: m.provider_id, model_id: m.model_id })}
+                      >
+                        <GitCompare size={13} fill={isCmp ? 'currentColor' : 'none'} />
+                      </button>
+                    </div>
                   {/each}
+                  {#if homeCompare}
+                    <button
+                      type="button"
+                      class="mt-0.5 flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs text-[var(--acc)] transition-colors hover:bg-[var(--fill-hover)]"
+                      onclick={() => (homeCompare = null)}
+                    >
+                      <GitCompare size={12} class="shrink-0" />
+                      Comparing — first answer also runs on {homeCompareName}. Click to stop.
+                    </button>
+                  {/if}
                   {#if pickerList.hiddenByHeuristic > 0}
                     <button
                       type="button"
@@ -525,5 +584,37 @@
       -webkit-text-fill-color: currentColor;
       background: none;
     }
+  }
+  /* always-visible ⇄ in the model dropdown (mirrors ModelPicker): quiet →
+     hover → accent while armed; disabled on the chat model's own row */
+  .cmpbtn {
+    display: inline-flex;
+    flex: none;
+    margin-right: 0.4rem;
+    padding: 0.25rem;
+    border: 0;
+    border-radius: 0.5rem;
+    background: transparent;
+    color: var(--muted);
+    opacity: 0.55;
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease, opacity 120ms ease;
+  }
+  .cmpbtn:hover {
+    background: var(--panel-2);
+    color: var(--text);
+    opacity: 1;
+  }
+  .cmpbtn.on {
+    color: var(--acc);
+    opacity: 1;
+  }
+  .cmpbtn:disabled {
+    opacity: 0.25;
+    cursor: default;
+  }
+  .cmpbtn:disabled:hover {
+    background: transparent;
+    color: var(--muted);
   }
 </style>

@@ -95,6 +95,9 @@ const pendingKey = (chatId: string) => `chatgo:pending-prompt:${chatId}`;
 export interface PendingPrompt {
   content: string;
   search?: boolean;
+  /** compare mode armed on Home: ChatView arms its picker-⇄ before the
+   *  first auto-send, so both models answer the opening turn */
+  compare?: { provider_id: string; model_id: string };
 }
 
 export function stashPendingPrompt(chatId: string, prompt: PendingPrompt) {
@@ -129,13 +132,18 @@ export function takePendingPrompt(chatId: string): PendingPrompt | null {
  * TaskModel, falling back to first-48-runes). Pre-naming with a prompt slice
  * made startTitle treat the chat as "already titled" and skip generation.
  */
-export async function startChat(prompt: string, model?: ModelEntry, search?: boolean): Promise<Chat> {
+export async function startChat(
+  prompt: string,
+  model?: ModelEntry,
+  search?: boolean,
+  compare?: { provider_id: string; model_id: string },
+): Promise<Chat> {
   const body: Partial<Chat> = {};
   if (model) {
     body.provider_id = model.provider_id;
     body.model_id = model.model_id;
   }
   const chat = await api.createChat(body);
-  stashPendingPrompt(chat.id, { content: prompt, search: search || undefined });
+  stashPendingPrompt(chat.id, { content: prompt, search: search || undefined, compare });
   return chat;
 }
