@@ -60,8 +60,13 @@ type Usage struct {
 }
 
 // Chunk is one streamed delta. FinishReason != "" marks the last Chunk.
+// Reasoning carries the model's thinking/reasoning trace when the upstream
+// streams one (delta.reasoning_content / delta.reasoning — DeepSeek-R1,
+// vLLM, OpenRouter, Ollama-thinking, …); it is shown in its own collapsible
+// block, never merged into Content.
 type Chunk struct {
 	Content      string
+	Reasoning    string
 	FinishReason string
 	Usage        *Usage
 }
@@ -345,9 +350,14 @@ func (c *openAIClient) pumpStream(ctx context.Context, resp *http.Response, hc *
 			if ch.Index != 0 { // first choice only
 				continue
 			}
-			emit := Chunk{Content: ch.Delta.Content, FinishReason: ch.FinishReason, Usage: usage}
+			emit := Chunk{
+				Content:      ch.Delta.Content,
+				Reasoning:    firstNonEmpty(ch.Delta.Reasoning, ch.Delta.ReasoningAlt),
+				FinishReason: ch.FinishReason,
+				Usage:        usage,
+			}
 			usage = nil // don't double-report usage across choices
-			if emit.Content == "" && emit.FinishReason == "" && emit.Usage == nil {
+			if emit.Content == "" && emit.Reasoning == "" && emit.FinishReason == "" && emit.Usage == nil {
 				continue // pure role-delta / heartbeat chunks
 			}
 			return send(emit)
@@ -375,6 +385,7 @@ func (c *openAIClient) pumpJSONFallback(body io.Reader, send func(Chunk) error) 
 	}
 	ch := Chunk{
 		Content:      full.Choices[0].Message.Content,
+		Reasoning:    firstNonEmpty(full.Choices[0].Message.Reasoning, full.Choices[0].Message.ReasoningAlt),
 		FinishReason: full.Choices[0].FinishReason,
 	}
 	if ch.FinishReason == "" {
@@ -623,6 +634,11 @@ type chunkRaw struct {
 		Index int `json:"index"`
 		Delta struct {
 			Content string `json:"content"`
+			// Reasoning traces arrive under different names per server:
+			// reasoning_content (DeepSeek-R1, vLLM, Ollama's OpenAI shim)
+			// or reasoning (OpenRouter-style). First non-empty wins.
+			Reasoning    string `json:"reasoning_content"`
+			ReasoningAlt string `json:"reasoning"`
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
@@ -638,12 +654,17 @@ type chunkRaw struct {
 type fullCompletion struct {
 	Choices []struct {
 		Message struct {
-			Content string `json:"content"`
+			Content      string `json:"content"`
+			Reasoning    string `json:"reasoning_content"`
+			ReasoningAlt string `json:"reasoning"`
 		} `json:"message"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
 	Usage *rawUsage `json:"usage"`
 }
+
+// firstNonEmpty lives in models.go (variadic, trim-aware) and serves the
+// reasoning-field fallback here too: reasoning_content first, then reasoning.
 
 type rawUsage struct {
 	PromptTokens     int `json:"prompt_tokens"`

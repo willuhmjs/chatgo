@@ -19,6 +19,7 @@
   import VolumeX from 'lucide-svelte/icons/volume-x';
   import TriangleAlert from 'lucide-svelte/icons/triangle-alert';
 import Globe from 'lucide-svelte/icons/globe';
+  import Brain from 'lucide-svelte/icons/brain';
   import LinkIcon from 'lucide-svelte/icons/link';
   import ChevronDown from 'lucide-svelte/icons/chevron-down';
   import ChevronLeft from 'lucide-svelte/icons/chevron-left';
@@ -126,8 +127,27 @@ import Globe from 'lucide-svelte/icons/globe';
   );
   const collapsed = $derived(collapsible && !expanded);
   const speaking = $derived(speech.id === message.id && !!message.id);
-  // pre-first-token "thinking" beat: placeholder row with no content yet
-  const thinking = $derived(!!message.streaming && !message.content && !message.error);
+  // reasoning trace captured for this turn ('' unless the model streamed one):
+  // shown in a collapsible block instead of being hidden — expanded live while
+  // the trace streams, then folded into a "Thought for Xs" pill the user can
+  // reopen. thinkingToggled is the click override; until it exists the block
+  // follows the stream (open while reasoning, closed once the answer starts).
+  const trace = $derived(message.thinking ?? '');
+  const reasoningLive = $derived(!!message.streaming && !!trace && !message.content);
+  let thinkingToggled = $state<boolean | null>(null);
+  const thinkingOpen = $derived(thinkingToggled ?? reasoningLive);
+  const thoughtLabel = $derived(
+    reasoningLive
+      ? 'Thinking…'
+      : message.thinking_ms
+        ? `Thought for ${Math.max(1, Math.round(message.thinking_ms / 1000))}s`
+        : 'Thought',
+  );
+  // pre-first-token "thinking" beat: placeholder row with no content yet and
+  // no reasoning trace to show (the live Thinking block replaces the dots)
+  const thinking = $derived(
+    !!message.streaming && !message.content && !message.error && !trace,
+  );
 
   // tokens/sec from the locally-timed stream (duration_ms never survives a
   // reload — reloaded rows fall back to the plain count, OWUI does the same)
@@ -290,6 +310,24 @@ import Globe from 'lucide-svelte/icons/globe';
     </div>
     <div class="min-w-0 flex-1">
       <p class="who" title={name}>{name}</p>
+
+      {#if trace}
+        <div class="thinkbox" class:live={reasoningLive}>
+          <button
+            type="button"
+            class="thinkhead"
+            onclick={() => (thinkingToggled = !thinkingOpen)}
+            aria-expanded={thinkingOpen}
+          >
+            <Brain size={12} style="flex:none" />
+            <span>{thoughtLabel}</span>
+            <ChevronDown size={12} style={thinkingOpen ? 'transform: rotate(180deg)' : ''} class="transition-transform" />
+          </button>
+          {#if thinkingOpen}
+            <div class="thinkbody">{trace}</div>
+          {/if}
+        </div>
+      {/if}
 
       {#if thinking}
         <div class="thinking" role="status" aria-label="Waiting for the model">
@@ -528,6 +566,48 @@ import Globe from 'lucide-svelte/icons/globe';
     30% {
       opacity: 0.9;
     }
+  }
+
+  /* reasoning trace: quiet --panel card above the answer (same family as the
+     sources pill); live reasoning keeps the header bright while folding away
+     to a muted "Thought for Xs" once the answer starts */
+  .thinkbox {
+    margin-bottom: 0.5rem;
+    border-radius: 0.75rem;
+    background: var(--panel, #2f2f2f);
+  }
+  .thinkhead {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    width: 100%;
+    border: 0;
+    border-radius: 0.75rem;
+    background: transparent;
+    color: var(--muted, #a8a8a8);
+    font-size: 0.75rem;
+    padding: 0.4rem 0.7rem;
+    cursor: pointer;
+    transition:
+      color 120ms ease,
+      background 120ms ease;
+  }
+  .thinkhead:hover {
+    color: var(--text);
+    background: var(--panel-2, #3a3a3a);
+  }
+  .thinkbox.live .thinkhead {
+    color: var(--text);
+  }
+  .thinkbody {
+    max-height: 18rem;
+    overflow-y: auto;
+    padding: 0 0.75rem 0.6rem;
+    font-size: 0.78rem;
+    line-height: 1.55;
+    color: var(--muted, #a8a8a8);
+    white-space: pre-wrap;
+    word-break: break-word;
   }
 
   .timechip {

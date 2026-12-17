@@ -68,7 +68,7 @@ All ids TEXT (uuid v4). All timestamps unix seconds INTEGER.
 - providers: name, base_url, api_key_enc (AES-GCM w/ SessionSecret-derived key), enabled, is_default, sort
 - models: provider_id, model_id, display, context_len, enabled — refreshed cache of provider /v1/models
 - chats: user_id, folder_id NULL, title, provider_id, model_id, params_json, pinned, share_token NULL UNIQUE, deleted_at NULL, created_at, updated_at
-- messages: chat_id, role(`user|assistant|system`), content, sources_json, error NULL, tokens_in, tokens_out, created_at
+- messages: chat_id, role(`user|assistant|system`), content, sources_json, error NULL, tokens_in, tokens_out, created_at, provider_id, model_id, thinking
 - files: user_id, chat_id NULL, name, mime, size, path, kind(`upload|artifact|image`)
 - api_tokens: user_id, name, key_hash (sha256 of token; shown once), last_used_at
 - summaries: chat_id, up_to_message_id, text, created_at
@@ -128,8 +128,9 @@ Each line: `event: <name>\ndata: <json>\n\n`. Events, in order:
 1. `meta`  `{message_id, chat_id}`
 2. `title` `{title}`  (only if new-chat title was generated; fire early)
 3. `sources` `{items:[{title,url}], error?}` (only when search ran; `error` = why it failed, live-stream only, never persisted)
-4. `token` `{content}` many
-5. `done`  `{usage:{in,out}|null}` | `error` `{message}`
+4. `think` `{content}` many (only when the model streams a reasoning trace; persisted on the assistant message, shown in a collapsible block)
+5. `token` `{content}` many
+6. `done`  `{usage:{in,out}|null}` | `error` `{message}`
 Server writes heartbeats `: ping\n\n` every 15s while waiting upstream.
 
 ## Providers client (internal/providers) — scaffold defines interface + compiles stub

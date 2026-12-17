@@ -20,6 +20,9 @@
     id: string;
     role: 'user' | 'assistant';
     content: string;
+    /** reasoning trace from the `think` SSE channel; shown in a fold above the
+     *  answer (auto-open while it streams, click to reopen after) */
+    thinking?: string;
     error: string | null;
   }
   interface Pane {
@@ -144,6 +147,9 @@
           if (ev.event === 'token') {
             const d = ev.data as { content?: string };
             cur.msgs[ai].content += d.content ?? '';
+          } else if (ev.event === 'think') {
+            const d = ev.data as { content?: string };
+            cur.msgs[ai].thinking = (cur.msgs[ai].thinking ?? '') + (d.content ?? '');
           } else if (ev.event === 'done') {
             const d = ev.data as api.StreamDone;
             cur.usage = d.usage ?? null;
@@ -198,9 +204,9 @@
     if (m) p.model = m;
   }
 
-  // auto-scroll every pane body as tokens arrive
+  // auto-scroll every pane body as tokens (or reasoning) arrive
   $effect(() => {
-    for (const p of panes) void p.msgs.map((m) => m.content.length).join();
+    for (const p of panes) void p.msgs.map((m) => m.content.length + (m.thinking?.length ?? 0)).join();
     for (const el of bodies) if (el) el.scrollTop = el.scrollHeight;
   });
 
@@ -347,10 +353,20 @@
                   <div class="msg-plain">
                     {#if m.error}
                       <p class="text-[13px]" style="color:var(--danger)">{m.error}</p>
-                    {:else if m.content}
-                      <div class="md">{@html renderMarkdown(m.content)}</div>
                     {:else}
-                      <span class="inline-block h-3 w-1.5 animate-pulse rounded-sm" style="background:var(--faint)"></span>
+                      {#if m.thinking}
+                        <!-- open={…} only re-applies when the expression CHANGES,
+                             so a manual toggle survives later stream updates -->
+                        <details class="think" open={p.streaming && !m.content}>
+                          <summary>{p.streaming && !m.content ? 'Thinking…' : 'Thought'}</summary>
+                          <div class="trace">{m.thinking}</div>
+                        </details>
+                      {/if}
+                      {#if m.content}
+                        <div class="md">{@html renderMarkdown(m.content)}</div>
+                      {:else}
+                        <span class="inline-block h-3 w-1.5 animate-pulse rounded-sm" style="background:var(--faint)"></span>
+                      {/if}
                     {/if}
                   </div>
                 {/if}
@@ -423,6 +439,27 @@
   .msg-plain :global(.md) {
     font-size: 15px;
     line-height: 1.7;
+  }
+  /* reasoning fold: quiet card, open while it streams, click to reopen */
+  .think {
+    margin-bottom: 0.5rem;
+    border-radius: 0.75rem;
+    background: var(--panel);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .think summary {
+    cursor: pointer;
+    user-select: none;
+    padding: 0.35rem 0.7rem;
+  }
+  .think .trace {
+    max-height: 16rem;
+    overflow-y: auto;
+    padding: 0 0.75rem 0.6rem;
+    white-space: pre-wrap;
+    word-break: break-word;
+    line-height: 1.55;
   }
 </style>
 

@@ -106,7 +106,14 @@ CREATE TABLE IF NOT EXISTS messages (
 	error TEXT,
 	tokens_in INTEGER NOT NULL DEFAULT 0,
 	tokens_out INTEGER NOT NULL DEFAULT 0,
-	created_at INTEGER NOT NULL DEFAULT 0
+	created_at INTEGER NOT NULL DEFAULT 0,
+	-- producing model of an assistant turn (compare mode: one chat, many
+	-- models). '' on user/system rows and on rows written before v5.
+	provider_id TEXT NOT NULL DEFAULT '',
+	model_id TEXT NOT NULL DEFAULT '',
+	-- model reasoning trace (thinking) captured from the stream; '' when the
+	-- model produced none. Rendered in a collapsible block, never in content.
+	thinking TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id);
 -- read order is by rowid (insertion order); the chat_id index narrows the scan.

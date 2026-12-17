@@ -43,17 +43,20 @@ type messageStreamer interface {
 var chatStreamerOf = func(d *Deps) messageStreamer { return d.Chat }
 
 type messageJSON struct {
-	ID        string       `json:"id"`
-	ChatID    string       `json:"chat_id"`
-	Role      string       `json:"role"`
-	ParentID  string       `json:"parent_id,omitempty"`
-	IsCurrent bool         `json:"is_current,omitempty"` // on the active branch (leaf chain)
-	Content   string       `json:"content"`
-	Sources   []sourceJSON `json:"sources,omitempty"`
-	Error     *string      `json:"error,omitempty"`
-	TokensIn  int          `json:"tokens_in,omitempty"`
-	TokensOut int          `json:"tokens_out,omitempty"`
-	CreatedAt int64        `json:"created_at"`
+	ID         string       `json:"id"`
+	ChatID     string       `json:"chat_id"`
+	Role       string       `json:"role"`
+	ParentID   string       `json:"parent_id,omitempty"`
+	IsCurrent  bool         `json:"is_current,omitempty"` // on the active branch (leaf chain)
+	Content    string       `json:"content"`
+	Sources    []sourceJSON `json:"sources,omitempty"`
+	Error      *string      `json:"error,omitempty"`
+	TokensIn   int          `json:"tokens_in,omitempty"`
+	TokensOut  int          `json:"tokens_out,omitempty"`
+	CreatedAt  int64        `json:"created_at"`
+	ProviderID string       `json:"provider_id,omitempty"` // producing model (v5, compare mode)
+	ModelID    string       `json:"model_id,omitempty"`
+	Thinking   string       `json:"thinking,omitempty"` // reasoning trace ('' = none)
 }
 
 type sourceJSON struct {
@@ -66,7 +69,8 @@ func toMessageJSON(m *store.Message) *messageJSON {
 		ID: m.ID, ChatID: m.ChatID, Role: m.Role, ParentID: m.ParentID,
 		Content: m.Content,
 		Error:   m.Error, TokensIn: m.TokensIn, TokensOut: m.TokensOut,
-		CreatedAt: m.CreatedAt,
+		CreatedAt: m.CreatedAt, ProviderID: m.ProviderID, ModelID: m.ModelID,
+		Thinking: m.Thinking,
 	}
 	if m.SourcesJSON != "" {
 		var src []sourceJSON
@@ -161,6 +165,23 @@ type sendMessageReq struct {
 	Branch   bool               `json:"branch"` // regenerate: insert as sibling, keep the tail
 	Timezone string             `json:"timezone"`
 	Location *sendLocation      `json:"location"`
+	// Compare mode: answer THIS turn with a model other than the chat's
+	// stored one (per-turn only; the chat row is never mutated). Both ids or
+	// neither — half-set is a 400.
+	ProviderID string `json:"provider_id"`
+	ModelID    string `json:"model_id"`
+}
+
+// modelOverride lifts the optional per-turn model ref out of the request
+// body, rejecting half-set pairs with a 400 before any stream starts.
+func (b *sendMessageReq) modelOverride() (*chat.ModelRef, error) {
+	if b.ProviderID == "" && b.ModelID == "" {
+		return nil, nil
+	}
+	if b.ProviderID == "" || b.ModelID == "" {
+		return nil, httpErr(http.StatusBadRequest, "provider_id and model_id must be sent together")
+	}
+	return &chat.ModelRef{ProviderID: b.ProviderID, ModelID: b.ModelID}, nil
 }
 
 // sendLocation is the opt-in geolocation payload (browser Geolocation API).
@@ -257,6 +278,11 @@ func (d *Deps) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 
 	sendOpts := body.clientOpts()
 	sendOpts.Images = images
+	sendOpts.Model, err = body.modelOverride()
+	if err != nil {
+		d.fail(w, r, err)
+		return
+	}
 	d.streamSend(w, r, u.ID, c.ID, providers.ChatMessage{Role: "user", Content: body.Content + imgMD, Images: images},
 		sendOpts)
 }
@@ -322,6 +348,11 @@ func (d *Deps) handleRegenerate(w http.ResponseWriter, r *http.Request) {
 
 	sendOpts := body.clientOpts()
 	sendOpts.Images, sendOpts.From, sendOpts.Branch, sendOpts.Subtree = images, from, branch, regenLatest
+	sendOpts.Model, err = body.modelOverride()
+	if err != nil {
+		d.fail(w, r, err)
+		return
+	}
 	d.streamSend(w, r, u.ID, c.ID,
 		providers.ChatMessage{Role: "user", Content: body.Content + imgMD, Images: images},
 		sendOpts)

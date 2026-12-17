@@ -15,7 +15,7 @@ var schemaSQL string
 
 // schemaVersion is the user_version this build migrates to. Steps are
 // idempotent so re-running on a current DB is a no-op.
-const schemaVersion = 4
+const schemaVersion = 5
 
 // migrate applies the embedded schema, then steps user_version up to
 // schemaVersion. Fresh DBs land at the latest version immediately (the DDL
@@ -50,6 +50,60 @@ var migrations = [...]func(*sql.DB) error{
 	1: migrateV2MessageParents, // v1 → v2: message branching (parentId tree + chat leaf)
 	2: migrateV3ChatArchive,    // v2 → v3: chat archive flag (chats.archived_at)
 	3: migrateV4ModelMinRole,   // v3 → v4: per-model access floor (models.min_role)
+	4: migrateV5MessageModel,   // v4 → v5: per-message model stamp (compare mode)
+}
+
+// migrateV5MessageModel adds messages.provider_id + messages.model_id — the
+// producing model of each assistant turn, which compare mode needs because one
+// chat can now answer from many models — plus messages.thinking, the reasoning
+// trace captured from the stream so a reloaded history still shows it. Fresh
+// DBs already carry the columns from schema.sql. Existing rows are backfilled
+// from the chat's stored model (the only model those turns could have come
+// from); chats deleted out from under a message keep ” (unknown). Idempotent:
+// PRAGMA table_info is the single probe.
+func migrateV5MessageModel(db *sql.DB) error {
+	ctx := context.Background()
+	have := map[string]bool{}
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(messages)`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var (
+			cid     int
+			name    string
+			ctype   string
+			notnull int
+			dflt    sql.NullString
+			pk      int
+		)
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		have[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, col := range []string{"provider_id", "model_id", "thinking"} {
+		if have[col] {
+			continue
+		}
+		if _, err := db.ExecContext(ctx,
+			`ALTER TABLE messages ADD COLUMN `+col+` TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	// Backfill: stamp old assistant rows with their chat's model. UPDATE ... FROM
+	// needs SQLite ≥3.33 (modernc's bundled version is far newer).
+	_, err = db.ExecContext(ctx,
+		`UPDATE messages SET provider_id = c.provider_id, model_id = c.model_id
+		 FROM chats c
+		 WHERE messages.role = 'assistant' AND messages.model_id = '' AND messages.chat_id = c.id`)
+	return err
 }
 
 // migrateV4ModelMinRole adds models.min_role (” = every authed user, 'admin'

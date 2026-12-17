@@ -32,7 +32,7 @@ import (
 // schema; 300 runes keeps list rows sane).
 const maxForkTitleLen = 300
 
-const forkMessageCols = `id, role, content, sources_json, error, tokens_in, tokens_out, created_at`
+const forkMessageCols = `id, role, content, sources_json, error, tokens_in, tokens_out, created_at, provider_id, model_id, thinking`
 
 func registerFork(mux *http.ServeMux, d *Deps) {
 	mux.HandleFunc("POST /api/chats/{id}/fork", d.handleForkChat)
@@ -115,7 +115,8 @@ func (d *Deps) forkChat(ctx context.Context, src *store.Chat, targetMsgID string
 		for rows.Next() {
 			var m copyMsg
 			var e sql.NullString
-			if err := rows.Scan(new(string), &m.role, &m.content, &m.sources, &e, &m.tIn, &m.tOut, &m.createdAt); err != nil {
+			if err := rows.Scan(new(string), &m.role, &m.content, &m.sources, &e, &m.tIn, &m.tOut, &m.createdAt,
+				&m.provID, &m.modelID, &m.thinking); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -151,8 +152,8 @@ func (d *Deps) forkChat(ctx context.Context, src *store.Chat, targetMsgID string
 	// Defensive re-check of the store-wide cap (rows already satisfy it via
 	// Messages.Append; never write an over-cap row through the side door).
 	insert, err := tx.PrepareContext(ctx,
-		`INSERT INTO messages (id, chat_id, role, parent_id, content, sources_json, error, tokens_in, tokens_out, created_at)
-		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`)
+		`INSERT INTO messages (id, chat_id, role, parent_id, content, sources_json, error, tokens_in, tokens_out, created_at, provider_id, model_id, thinking)
+		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)`)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +167,7 @@ func (d *Deps) forkChat(ctx context.Context, src *store.Chat, targetMsgID string
 			}
 			id := uuid.NewString()
 			if _, err := insert.Exec(id, nc.ID, m.Role, leaf, m.Content, m.SourcesJSON,
-				m.Error, m.TokensIn, m.TokensOut, m.CreatedAt); err != nil {
+				m.Error, m.TokensIn, m.TokensOut, m.CreatedAt, m.ProviderID, m.ModelID, m.Thinking); err != nil {
 				return nil, err
 			}
 			leaf = id
@@ -179,7 +180,8 @@ func (d *Deps) forkChat(ctx context.Context, src *store.Chat, targetMsgID string
 			id := uuid.NewString()
 			if _, err := insert.Exec(id, nc.ID, legacyMsgs[i].role, leaf, legacyMsgs[i].content,
 				legacyMsgs[i].sources, legacyMsgs[i].errStr, legacyMsgs[i].tIn,
-				legacyMsgs[i].tOut, legacyMsgs[i].createdAt); err != nil {
+				legacyMsgs[i].tOut, legacyMsgs[i].createdAt, legacyMsgs[i].provID, legacyMsgs[i].modelID,
+				legacyMsgs[i].thinking); err != nil {
 				return nil, err
 			}
 			leaf = id
@@ -202,6 +204,8 @@ type copyMsg struct {
 	role, content, sources string
 	errStr                 *string
 	tIn, tOut, createdAt   int64
+	provID, modelID        string
+	thinking               string
 }
 
 // forkTitle builds "Fork of <title>" with a rune-safe cap.

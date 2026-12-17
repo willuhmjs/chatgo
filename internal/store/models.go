@@ -110,6 +110,11 @@ type Chat struct {
 // Message is a row in `messages`. SourcesJSON is a JSON array of
 // {title,url} (SSE `sources` items); "" when none. ParentID links the
 // message into the chat's branch tree ("" = root/legacy-linear).
+// ProviderID/ModelID stamp the producing model of an assistant turn
+// (compare mode: one chat, many models); "" on user/system rows and on
+// rows written before the model stamp existed. Thinking is the model's
+// reasoning trace captured from the stream ('' when none); it renders in
+// its own collapsible block, never merged into Content.
 type Message struct {
 	ID          string
 	ChatID      string
@@ -121,6 +126,9 @@ type Message struct {
 	TokensIn    int
 	TokensOut   int
 	CreatedAt   int64
+	ProviderID  string
+	ModelID     string
+	Thinking    string
 }
 
 // Folder is a row in `folders` (repo owned by BE4).

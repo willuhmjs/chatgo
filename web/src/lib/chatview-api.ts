@@ -11,6 +11,10 @@ import type { Chat, SourceRef } from './api';
 export interface StreamTokenData {
   content?: string;
 }
+/** `think` payload: one reasoning-trace delta; same shape as `token`. */
+export interface StreamThinkData {
+  content?: string;
+}
 export interface StreamTitleData {
   title?: string;
 }

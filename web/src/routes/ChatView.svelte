@@ -7,6 +7,7 @@
   import type { Chat, Message, SendMessageBody, StreamMeta } from '$lib/api';
   import type {
     StreamTokenData,
+    StreamThinkData,
     StreamTitleData,
     StreamSourcesData,
     StreamErrorData,
@@ -160,11 +161,17 @@
   // stream bookkeeping (proxy refs; content mutates notify through the proxy)
   let streamMsg: UIMessage | null = null;
   let tokenBuf = '';
+  // reasoning-trace deltas ride their own buffer but share the one rAF flush
+  let thinkBuf = '';
   let rafId = 0;
   let aborted = false;
   /** wall-clock start of the current stream, for the tok/s readout (local-only:
    *  the server persists token counts but not the clock; OWUI parity hover) */
   let streamT0 = 0;
+  /** reasoning timing (ms): first `think` delta → first answer token; feeds
+   *  the collapsible block's "Thought for Xs" label (never persisted) */
+  let thinkT0 = 0;
+  let answerT0 = 0;
 
   // Esc-Esc retract request from the Composer (armed for the CURRENT stream
   // only; the stop button never sets it). retractChat pins the chat that
@@ -248,6 +255,9 @@
         rafId = 0;
       }
       tokenBuf = '';
+      thinkBuf = '';
+      thinkT0 = 0;
+      answerT0 = 0;
       streamMsg = null;
       aborted = false;
       queue = []; // queued sends belong to the chat being left, never the next
@@ -301,14 +311,27 @@
 
   function flushTokens(): void {
     rafId = 0;
-    if (!streamMsg || !tokenBuf) return;
-    streamMsg.content += tokenBuf;
-    tokenBuf = '';
+    if (!streamMsg) return;
+    if (tokenBuf) {
+      streamMsg.content += tokenBuf;
+      tokenBuf = '';
+    }
+    if (thinkBuf) {
+      streamMsg.thinking = (streamMsg.thinking ?? '') + thinkBuf;
+      thinkBuf = '';
+    }
   }
 
   function queueToken(t: string): void {
     if (!t) return;
     tokenBuf += t;
+    if (!rafId) rafId = requestAnimationFrame(flushTokens);
+  }
+
+  function queueThink(t: string): void {
+    if (!t) return;
+    if (!thinkT0) thinkT0 = Date.now();
+    thinkBuf += t;
     if (!rafId) rafId = requestAnimationFrame(flushTokens);
   }
 
@@ -324,6 +347,8 @@
     });
     streamMsg = messages[messages.length - 1];
     streamT0 = Date.now();
+    thinkT0 = 0;
+    answerT0 = 0;
     return streamMsg;
   }
 
@@ -358,7 +383,12 @@
         if (d.items?.length) streamMsg.sources = d.items;
         if (d.error) streamMsg.search_error = d.error;
       },
-      token: (data: unknown) => queueToken((data as StreamTokenData | null)?.content ?? ''),
+      think: (data: unknown) => queueThink((data as StreamThinkData | null)?.content ?? ''),
+      token: (data: unknown) => {
+        const c = (data as StreamTokenData | null)?.content ?? '';
+        if (c && !answerT0) answerT0 = Date.now();
+        queueToken(c);
+      },
       done: (data: unknown) => {
         const u = (data as StreamUsageData | null)?.usage;
         if (u && streamMsg) {
@@ -367,6 +397,11 @@
         }
         if (streamMsg && streamT0) {
           streamMsg.duration_ms = Date.now() - streamT0; // powers the tok/s readout
+        }
+        if (streamMsg && thinkT0 && !streamMsg.thinking_ms) {
+          // reasoning ended when the answer began (or at the terminal event
+          // if the model never answered) — powers "Thought for Xs"
+          streamMsg.thinking_ms = (answerT0 || Date.now()) - thinkT0;
         }
       },
       error: (data: unknown) => {
@@ -398,6 +433,9 @@
     }
     streamMsg = null;
     tokenBuf = '';
+    thinkBuf = '';
+    thinkT0 = 0;
+    answerT0 = 0;
     aborted = false;
   }
 

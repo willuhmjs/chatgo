@@ -88,6 +88,7 @@ const (
 	EventTitle   = "title"
 	EventSources = "sources"
 	EventToken   = "token"
+	EventThink   = "think" // model reasoning trace deltas (collapsible in the UI)
 	EventDone    = "done"
 	EventError   = "error"
 )
@@ -159,6 +160,12 @@ type SendOpts struct {
 	// sibling (Open WebUI's ‹1/2› version model). Only meaningful with From.
 	Branch bool
 
+	// Model overrides the chat's stored model for THIS turn only (compare
+	// mode: one chat, many models answering the same prompt side by side).
+	// The chat row is never mutated; the assistant message is stamped with
+	// the effective model. Both ids must be non-empty when set.
+	Model *ModelRef
+
 	// Subtree narrows a legacy (Branch=false) From delete to the anchor's
 	// own descendant subtree instead of the rowid≥ tail, so off-branch
 	// siblings of the anchor survive (a branch switch can leave the newest
@@ -171,9 +178,20 @@ type SendOpts struct {
 	// whose new content is persisted as the sibling user row. branchAnchor
 	// keeps the assistant anchor itself so Continue-response can replay its
 	// partial text into the prompt (prompt-only, never persisted).
+	// sameUser is resolved by Send for the compare sibling flow (Branch on a
+	// USER anchor with no replacement content): no new user row, the answer
+	// lands as another child of the anchored user message.
 	branchParent string
 	branchUser   bool
 	branchAnchor *store.Message
+	sameUser     bool
+}
+
+// ModelRef names a concrete model (compare mode's per-turn override). Both
+// fields must be non-empty; the API layer rejects half-set refs.
+type ModelRef struct {
+	ProviderID string
+	ModelID    string
 }
 
 // Enricher is the pluggable chat-grounding hook (FEATURES-V2 §BE-RAG
@@ -329,6 +347,16 @@ func (s *Service) Send(ctx context.Context, userID, chatID string, userMsg provi
 		}
 		opts.branchParent = anchor.ParentID
 		opts.branchUser = opts.Branch && anchor.Role == "user"
+		// Compare sibling: Branch on a user anchor with NO replacement
+		// content means "answer this same user turn again" (Open WebUI's
+		// compare multi-model flow). Distinct from a branch EDIT, which
+		// always carries the edited content and persists a sibling user row.
+		// The new answer lands as another child of the anchored user message
+		// — path leaf and assistant parent are that message itself.
+		opts.sameUser = opts.branchUser && userMsg.Content == "" && len(opts.Images) == 0
+		if opts.sameUser {
+			opts.branchUser = false
+		}
 		if opts.Branch && anchor.Role == "assistant" {
 			opts.branchAnchor = anchor // continue-response replays it in-prompt
 		}
@@ -375,22 +403,23 @@ func (s *Service) loadChat(ctx context.Context, userID, chatID string) (*store.C
 	return chat, nil
 }
 
-// checkChatModel enforces the admin models cache for the chat's stored model
-// on the SEND path (SECREV-3 S2-1). A non-empty refuse is the client-safe
-// SSE error message (errMsgModelDisabled / errMsgModelGone); err is non-nil
-// only when the cache itself is unreadable — the caller must then fail the
-// turn generically, never allow it. See run() step 7b for the policy's
-// create-path provenance.
-func (s *Service) checkChatModel(ctx context.Context, chat *store.Chat) (refuse string, err error) {
-	if chat.ModelID == "" {
+// checkModel enforces the admin models cache for an EFFECTIVE (provider,
+// model) pair on the SEND path (SECREV-3 S2-1) — the chat's stored model, or
+// a compare-mode override, under the exact same policy. A non-empty refuse is
+// the client-safe SSE error message (errMsgModelDisabled / errMsgModelGone);
+// err is non-nil only when the cache itself is unreadable — the caller must
+// then fail the turn generically, never allow it. See run() step 7b for the
+// policy's create-path provenance.
+func (s *Service) checkModel(ctx context.Context, userID, providerID, modelID string) (refuse string, err error) {
+	if modelID == "" {
 		return "", nil // provider-only chat: create accepts it, so send does too
 	}
-	models, err := s.Store.Models.ForProvider(ctx, chat.ProviderID)
+	models, err := s.Store.Models.ForProvider(ctx, providerID)
 	if err != nil {
 		return "", err
 	}
 	for i := range models {
-		if models[i].ModelID != chat.ModelID {
+		if models[i].ModelID != modelID {
 			continue
 		}
 		if !models[i].Enabled {
@@ -399,8 +428,9 @@ func (s *Service) checkChatModel(ctx context.Context, chat *store.Chat) (refuse 
 		if models[i].MinRole == "admin" {
 			// Admin-gated model. Chats are single-owner and loadChat already
 			// enforced chat.UserID == sender, so the owner's role IS the
-			// sender's. This indexed read runs only on the rare gated branch.
-			owner, err := s.Store.Users.GetByID(ctx, chat.UserID)
+			// sender's (compare overrides ride the same rule). This indexed
+			// read runs only on the rare gated branch.
+			owner, err := s.Store.Users.GetByID(ctx, userID)
 			if err != nil || !owner.IsAdmin() {
 				return errMsgModelRestricted, nil
 			}
@@ -418,6 +448,16 @@ func (s *Service) run(ctx context.Context, out chan<- Event, chat *store.Chat, u
 	defer release() // runs BEFORE close(out) (LIFO): a waiting next send sees the slot free
 	chatID := chat.ID
 	assistantID := uuid.NewString()
+
+	// Effective model: the per-turn override (compare mode) wins, the chat's
+	// stored pair otherwise. A half-set override is rejected at the API layer
+	// (400); defensively it just doesn't apply here. The chat row is NEVER
+	// mutated by an override — the compare turn leaves the chat's model as
+	// the user set it.
+	effProv, effModel := chat.ProviderID, chat.ModelID
+	if opts.Model != nil && opts.Model.ProviderID != "" && opts.Model.ModelID != "" {
+		effProv, effModel = opts.Model.ProviderID, opts.Model.ModelID
+	}
 
 	// 1. Persist the user message (normal turns, and branch edits which land
 	// as a sibling of the edited user row). pathLeaf is the branch tip the
@@ -447,6 +487,8 @@ func (s *Service) run(ctx context.Context, out chan<- Event, chat *store.Chat, u
 		if err := s.Store.Chats.SetLeaf(ctx, chatID, m.ID); err != nil {
 			slog.Warn("chat: set leaf failed", "chat_id", chatID, "error", err)
 		}
+	} else if opts.sameUser {
+		pathLeaf = opts.From // compare sibling: the path runs THROUGH the anchored user turn
 	} else if opts.Branch {
 		pathLeaf = opts.branchParent // regenerate: path stops beside the anchor
 	}
@@ -484,7 +526,7 @@ func (s *Service) run(ctx context.Context, out chan<- Event, chat *store.Chat, u
 			&store.Message{Role: "user", Content: userMsg.Content})
 	}
 	system := s.systemPrompt(ctx, opts, chatSystem(chat.ParamsJSON))
-	contextLen := s.modelContextLen(ctx, chat)
+	contextLen := s.modelContextLen(ctx, effProv, effModel)
 	msgs, compacted := assemblePrompt(system, summary, promptHist, contextLen, userMsgID, opts.Images)
 
 	// Summarize fires async; it must never block the stream. maybeSummarize
@@ -570,13 +612,13 @@ func (s *Service) run(ctx context.Context, out chan<- Event, chat *store.Chat, u
 	// 7. Upstream call. The provider row's enable flag is authoritative here
 	// (admins disable providers to stop all traffic immediately, even into
 	// pre-existing chats).
-	provRow, err := s.Store.Providers.Get(ctx, chat.ProviderID)
+	provRow, err := s.Store.Providers.Get(ctx, effProv)
 	if err != nil {
 		s.fail(ctx, out, "chat: provider not configured for this chat", err)
 		return
 	}
 	if !provRow.Enabled {
-		slog.Warn("chat: provider disabled; refusing turn", "chat_id", chatID, "provider_id", chat.ProviderID)
+		slog.Warn("chat: provider disabled; refusing turn", "chat_id", chatID, "provider_id", effProv)
 		emit(ctx, out, EventError, ErrorData{Message: errMsgProviderDisabled})
 		return
 	}
@@ -585,7 +627,7 @@ func (s *Service) run(ctx context.Context, out chan<- Event, chat *store.Chat, u
 	// can repair it, but sending upstream with an empty key would surface as
 	// a misleading provider-side 401 — say what is actually wrong.
 	if provRow.KeyUnreadable {
-		slog.Warn("chat: provider key unreadable; refusing turn", "chat_id", chatID, "provider_id", chat.ProviderID)
+		slog.Warn("chat: provider key unreadable; refusing turn", "chat_id", chatID, "provider_id", effProv)
 		emit(ctx, out, EventError, ErrorData{Message: errMsgKeyUnreadable})
 		return
 	}
@@ -605,12 +647,17 @@ func (s *Service) run(ctx context.Context, out chan<- Event, chat *store.Chat, u
 	//     must not keep answering on pre-existing chats either.
 	// One indexed read on the models cache, same place in the flow as the
 	// provider row read above.
-	if refuse, err := s.checkChatModel(ctx, chat); err != nil {
+	// One indexed read on the models cache, same place in the flow as the
+	// provider row read above. The EFFECTIVE pair is what gets checked, so a
+	// compare-mode override passes the exact same enable/min_role policy as
+	// the chat's own model (and a provider-only chat without a model keeps
+	// its historical no-check exemption: effModel == "").
+	if refuse, err := s.checkModel(ctx, chat.UserID, effProv, effModel); err != nil {
 		s.fail(ctx, out, "chat: model lookup failed", err)
 		return
 	} else if refuse != "" {
 		slog.Warn("chat: model disabled; refusing turn", "chat_id", chatID,
-			"provider_id", chat.ProviderID, "model_id", chat.ModelID, "error", refuse)
+			"provider_id", effProv, "model_id", effModel, "error", refuse)
 		emit(ctx, out, EventError, ErrorData{Message: refuse})
 		return
 	}
@@ -621,8 +668,8 @@ func (s *Service) run(ctx context.Context, out chan<- Event, chat *store.Chat, u
 	uctx, cancelUpstream := context.WithTimeout(ctx, turnUpstreamTimeout)
 	defer cancelUpstream()
 	chunks, err := s.Prov.StreamChat(uctx, providerFromRow(provRow), providers.StreamOpts{
-		ProviderID: chat.ProviderID,
-		ModelID:    chat.ModelID,
+		ProviderID: effProv,
+		ModelID:    effModel,
 		Messages:   msgs,
 		Params:     chatParams(chat.ParamsJSON),
 		SearchCtx:  searchCtx,
@@ -632,9 +679,12 @@ func (s *Service) run(ctx context.Context, out chan<- Event, chat *store.Chat, u
 		return
 	}
 
-	// 8. Stream chunks → token events.
+	// 8. Stream chunks → token events. thinking accumulates the model's
+	// reasoning trace (own SSE channel; shown in a collapsible block, and
+	// persisted so history reloads keep it).
 	var (
 		content   strings.Builder
+		thinking  strings.Builder
 		usage     *providers.Usage
 		finished  bool
 		streamErr string
@@ -652,6 +702,13 @@ streamLoop:
 		case c, ok := <-chunks:
 			if !ok {
 				break streamLoop
+			}
+			if c.Reasoning != "" {
+				thinking.WriteString(c.Reasoning)
+				if !emit(ctx, out, EventThink, TokenData{Content: c.Reasoning}) {
+					streamErr = "stream canceled"
+					break streamLoop
+				}
 			}
 			if c.Content != "" {
 				content.WriteString(c.Content)
@@ -680,7 +737,9 @@ streamLoop:
 	pctx, cancelPersist := fireCtx(ctx)
 	defer cancelPersist()
 	amParent := userMsgID
-	if amParent == "" {
+	if amParent == "" && opts.sameUser {
+		amParent = opts.From // compare sibling: another answer to the anchored user turn
+	} else if amParent == "" {
 		amParent = opts.branchParent // regenerate (both modes): sibling of the anchor
 	}
 	am := &store.Message{
@@ -690,6 +749,13 @@ streamLoop:
 		ParentID:    amParent,
 		Content:     content.String(),
 		SourcesJSON: sourcesJSON,
+		// Stamp the producing model (v5): one chat can carry many models'
+		// answers once compare mode fans out; the wordmark + version pager
+		// read this back. Thinking is the captured reasoning trace ('' unless
+		// the model streamed one).
+		ProviderID: effProv,
+		ModelID:    effModel,
+		Thinking:   thinking.String(),
 	}
 	if usage != nil {
 		am.TokensIn, am.TokensOut = usage.In, usage.Out

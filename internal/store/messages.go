@@ -20,13 +20,13 @@ const MaxContentLen = 64 << 10
 // MaxContentLen. Handlers map it to HTTP 400.
 var ErrContentTooLong = errors.New("store: message content exceeds 64KiB limit")
 
-const messageCols = "id, chat_id, role, parent_id, content, sources_json, error, tokens_in, tokens_out, created_at"
+const messageCols = "id, chat_id, role, parent_id, content, sources_json, error, tokens_in, tokens_out, created_at, provider_id, model_id, thinking"
 
 func scanMessage(scan func(...any) error) (*Message, error) {
 	m := &Message{}
 	var errMsg sql.NullString
 	if err := scan(&m.ID, &m.ChatID, &m.Role, &m.ParentID, &m.Content, &m.SourcesJSON,
-		&errMsg, &m.TokensIn, &m.TokensOut, &m.CreatedAt); err != nil {
+		&errMsg, &m.TokensIn, &m.TokensOut, &m.CreatedAt, &m.ProviderID, &m.ModelID, &m.Thinking); err != nil {
 		return nil, err
 	}
 	if errMsg.Valid {
@@ -48,9 +48,9 @@ func (r *MessagesRepo) Append(ctx context.Context, m *Message) error {
 		m.CreatedAt = nowUnix()
 	}
 	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO messages (id, chat_id, role, parent_id, content, sources_json, error, tokens_in, tokens_out, created_at)
-		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`,
-		m.ID, m.ChatID, m.Role, m.ParentID, m.Content, m.SourcesJSON, nullStr(m.Error), m.TokensIn, m.TokensOut, m.CreatedAt)
+		`INSERT INTO messages (id, chat_id, role, parent_id, content, sources_json, error, tokens_in, tokens_out, created_at, provider_id, model_id, thinking)
+		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)`,
+		m.ID, m.ChatID, m.Role, m.ParentID, m.Content, m.SourcesJSON, nullStr(m.Error), m.TokensIn, m.TokensOut, m.CreatedAt, m.ProviderID, m.ModelID, m.Thinking)
 	return err
 }
 
@@ -139,7 +139,7 @@ func (r *MessagesRepo) Path(ctx context.Context, chatID, leafID string) ([]*Mess
 		     JOIN chain c ON m.chat_id = ?1 AND m.id = c.parent
 		  WHERE c.depth < ?3
 		 )
-		 SELECT `+`m.id, m.chat_id, m.role, m.parent_id, m.content, m.sources_json, m.error, m.tokens_in, m.tokens_out, m.created_at`+`
+		 SELECT `+`m.id, m.chat_id, m.role, m.parent_id, m.content, m.sources_json, m.error, m.tokens_in, m.tokens_out, m.created_at, m.provider_id, m.model_id, m.thinking`+`
 		   FROM messages m JOIN chain c ON m.id = c.id ORDER BY c.depth DESC`,
 		chatID, leafID, maxBranchDepth)
 	if err != nil {

@@ -21,6 +21,10 @@ export interface UIMessage extends Message {
   /** stream wall-clock (ms) from placeholder to the `done` event; local to the
    *  session that streamed it — powers the tok/s readout in MessageRow */
   duration_ms?: number;
+  /** stream wall-clock (ms) from the first reasoning delta to the first answer
+   *  token; local to the session that streamed it — powers the "Thought for
+   *  Xs" label; reloaded rows fall back to the plain "Thought" label */
+  thinking_ms?: number;
 }
 
 export interface MsgGroup {

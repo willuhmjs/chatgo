@@ -91,16 +91,17 @@ func userContext(opts SendOpts) string {
 	return b.String()
 }
 
-// modelContextLen looks up the chat model's cached context_len, falling back
-// to defaultContextLen when unknown.
-func (s *Service) modelContextLen(ctx context.Context, chat *store.Chat) int {
-	models, err := s.Store.Models.ForProvider(ctx, chat.ProviderID)
+// modelContextLen looks up the effective model's cached context_len, falling
+// back to defaultContextLen when unknown. (Compare-mode turns pass the
+// override's ids, not the chat's stored ones.)
+func (s *Service) modelContextLen(ctx context.Context, providerID, modelID string) int {
+	models, err := s.Store.Models.ForProvider(ctx, providerID)
 	if err != nil {
 		slog.Warn("chat: model lookup failed", "error", err)
 		return defaultContextLen
 	}
 	for _, m := range models {
-		if m.ModelID == chat.ModelID && m.ContextLen > 0 {
+		if m.ModelID == modelID && m.ContextLen > 0 {
 			return m.ContextLen
 		}
 	}

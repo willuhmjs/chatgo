@@ -105,6 +105,13 @@ export interface Message {
   tokens_in?: number;
   tokens_out?: number;
   created_at: number;
+  /** producing model (compare mode stamps one assistant turn per model);
+   *  ''/absent on user rows and on answers from before the stamp existed */
+  provider_id?: string;
+  model_id?: string;
+  /** model reasoning trace captured from the stream; ''/absent when the
+   *  model streamed none — renders in the collapsible Thinking block */
+  thinking?: string;
 }
 export interface Folder {
   id: string;
@@ -275,9 +282,14 @@ export interface SendMessageBody {
   /** regenerate only: insert the new version beside the anchor instead of
    *  deleting it and the tail (Open WebUI-style branch history) */
   branch?: boolean;
+  /** compare mode: answer THIS turn with a model other than the chat's
+   *  stored one (per-turn only; the chat keeps its model). Both ids, or
+   *  omit both. */
+  provider_id?: string;
+  model_id?: string;
 }
 
-export type SSEEventName = 'meta' | 'title' | 'sources' | 'token' | 'done' | 'error';
+export type SSEEventName = 'meta' | 'title' | 'sources' | 'think' | 'token' | 'done' | 'error';
 export interface SSEEvent {
   event: SSEEventName | string;
   data: unknown;
