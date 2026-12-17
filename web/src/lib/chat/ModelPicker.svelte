@@ -25,15 +25,28 @@
   import Check from 'lucide-svelte/icons/check';
   import ChevronDown from 'lucide-svelte/icons/chevron-down';
   import EyeOff from 'lucide-svelte/icons/eye-off';
+  import GitCompare from 'lucide-svelte/icons/git-compare';
   import Search from 'lucide-svelte/icons/search';
   import Star from 'lucide-svelte/icons/star';
+
+  /** Per-turn compare target (ChatView-owned): every next answer ALSO runs
+   *  on this model as a sibling version under the same user turn. */
+  interface CompareRef {
+    provider_id: string;
+    model_id: string;
+  }
 
   let {
     chat,
     onupdated,
+    compare = null,
+    oncompare,
   }: {
     chat: Chat | null | undefined;
     onupdated?: (c: Chat) => void;
+    /** active compare model (null = off); set per row's ⇄, cleared via ⇄ again */
+    compare?: CompareRef | null;
+    oncompare?: (ref: CompareRef | null) => void;
   } = $props();
 
   let open = $state(false);
@@ -56,6 +69,14 @@
   // trigger still names what this chat talks to instead of "no model".
   const label = $derived(current?.display || current?.model_id || chat?.model_id || 'no model');
   const defaultKey = $derived(modelPrefs.defaultModel);
+  // compare target's display name (falls back to raw id if the row vanished)
+  const compareName = $derived(
+    compare
+      ? models.items.find(
+          (m) => m.provider_id === compare.provider_id && m.model_id === compare.model_id,
+        )?.display || compare.model_id
+      : '',
+  );
 
   const groups = $derived.by(() => {
     const { models: list, hiddenByHeuristic } = pickerModels(models.items, { showAll });
@@ -121,6 +142,14 @@
     open = false;
     toast('Hidden — manage in Settings', 'info', 3000);
   }
+
+  /** ⇄ COMPARE: every next answer in this chat ALSO runs on this model as a
+   *  sibling version (same user turn, per-turn override — the chat's own
+   *  model never changes). Click the same row again to stop. */
+  function toggleCompare(m: ModelEntry): void {
+    const isCmp = !!compare && compare.provider_id === m.provider_id && compare.model_id === m.model_id;
+    oncompare?.(isCmp ? null : { provider_id: m.provider_id, model_id: m.model_id });
+  }
 </script>
 
 <div bind:this={root} class="relative">
@@ -128,7 +157,7 @@
     type="button"
     class="trigger"
     class:activep={open}
-    title="Pick model (persisted for this chat)"
+    title={compare ? `Chat model: ${label} — every answer also runs on ${compareName} (compare)` : 'Pick model (persisted for this chat)'}
     aria-haspopup="listbox"
     aria-expanded={open}
     onclick={(e) => {
@@ -137,6 +166,10 @@
     }}
   >
     <span class="max-w-[14rem] truncate">{label}</span>
+    {#if compare}
+      <GitCompare size={12} class="cmpico" aria-hidden="true" />
+      <span class="max-w-[10rem] truncate" style="color:var(--acc)">{compareName}</span>
+    {/if}
     <ChevronDown size={13} style={open ? 'transform: rotate(180deg)' : ''} class="transition-transform" />
   </button>
 
@@ -171,7 +204,9 @@
               {@const key = modelKey(m)}
               {@const isSel = current?.model_id === m.model_id && current?.provider_id === m.provider_id}
               {@const isDef = key === defaultKey}
-              <div class="row" class:sel={isSel}>
+              {@const isCmp =
+                !!compare && compare.provider_id === m.provider_id && compare.model_id === m.model_id}
+              <div class="row" class:sel={isSel} class:cmp={isCmp}>
                 <button
                   type="button"
                   class="pick"
@@ -193,6 +228,33 @@
                     <Check size={14} style="flex:none" />
                   {/if}
                 </button>
+                {#if oncompare}
+                  <!-- ⇄ always visible (not hover-gated): compare must be findable,
+                       quiet until hover, accent while armed -->
+                  <button
+                    type="button"
+                    class="cmpbtn"
+                    class:on={isCmp}
+                    disabled={isSel}
+                    aria-label={isSel
+                      ? 'Already the chat model'
+                      : isCmp
+                        ? 'Stop comparing with this model'
+                        : 'Compare: also answer every turn with this model'}
+                    aria-pressed={isCmp}
+                    title={isSel
+                      ? 'Already the chat model'
+                      : isCmp
+                        ? 'Stop comparing with this model'
+                        : 'Also answer every turn with this model'}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      toggleCompare(m);
+                    }}
+                  >
+                    <GitCompare size={13} fill={isCmp ? 'currentColor' : 'none'} />
+                  </button>
+                {/if}
                 <div class="actions" class:sticky={isDef}>
                   <button
                     type="button"
@@ -225,6 +287,12 @@
           {/each}
         {/if}
       </div>
+      {#if compare}
+        <button type="button" class="foot cmpfoot" onclick={() => oncompare?.(null)}>
+          <GitCompare size={12} style="flex:none" /> Comparing — every answer also runs
+          on {compareName}. Click to stop.
+        </button>
+      {/if}
       {#if groups.hiddenByHeuristic > 0}
         <button
           type="button"
@@ -302,6 +370,10 @@
   .row.sel {
     background: var(--fill-hover, rgb(255 255 255 / 0.065));
   }
+  /* active compare target row: faint accent wash so it reads as "armed" */
+  .row.cmp {
+    background: color-mix(in srgb, var(--acc) 12%, transparent);
+  }
   .pick {
     display: flex;
     align-items: center;
@@ -372,6 +444,36 @@
     background: var(--panel-2, rgb(255 255 255 / 0.08));
     color: var(--text);
   }
+  /* always-visible ⇄ compare toggle: quiet → hover → accent while armed */
+  .cmpbtn {
+    display: inline-flex;
+    margin-right: 0.15rem;
+    padding: 0.25rem;
+    border: 0;
+    border-radius: 0.5rem;
+    background: transparent;
+    color: var(--muted, #a8a8a8);
+    opacity: 0.55;
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease, opacity 120ms ease;
+  }
+  .cmpbtn:hover {
+    background: var(--panel-2, rgb(255 255 255 / 0.08));
+    color: var(--text);
+    opacity: 1;
+  }
+  .cmpbtn.on {
+    color: var(--acc);
+    opacity: 1;
+  }
+  .cmpbtn:disabled {
+    opacity: 0.25;
+    cursor: default;
+  }
+  .cmpbtn:disabled:hover {
+    background: transparent;
+    color: var(--muted, #a8a8a8);
+  }
   .act:focus-visible {
     outline: 2px solid color-mix(in srgb, var(--acc) 60%, transparent);
     outline-offset: 1px;
@@ -391,6 +493,13 @@
   }
   .foot:hover {
     background: var(--fill-hover, rgb(255 255 255 / 0.065));
+  }
+  /* armed-compare footer: icon-led status + clear action */
+  .cmpfoot {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    color: var(--acc);
   }
   @keyframes menu-pop {
     from {

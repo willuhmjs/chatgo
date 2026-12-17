@@ -74,6 +74,10 @@
   // Temporary chat (client-side OWUI contract): when enabled, leaving the
   // chat deletes it via DELETE /api/chats/{id} — that's the whole promise.
   let temporary = $state(false);
+  // Compare mode (ModelPicker ⇄): while set, EVERY submitted turn is also
+  // answered by this model — same user anchor, sibling version, per-turn
+  // override (the chat's own model never mutates). Client-only state.
+  let compareRef = $state<{ provider_id: string; model_id: string } | null>(null);
 
   function removeFromQueue(i: number): void {
     queue.splice(i, 1);
@@ -261,6 +265,7 @@
       streamMsg = null;
       aborted = false;
       queue = []; // queued sends belong to the chat being left, never the next
+      compareRef = null; // compare mode is per-chat too (it names a peer model)
       stopSpeaking();
     };
   });
@@ -439,7 +444,7 @@
     aborted = false;
   }
 
-  async function runStream(p: Promise<void>, userMsg?: UIMessage): Promise<void> {
+  async function runStream(p: Promise<void>, userMsg?: UIMessage, onSettle?: (ok: boolean) => void): Promise<void> {
     aborted = false;
     try {
       await p;
@@ -451,12 +456,19 @@
       const cid = retractPending ? retractChat : '';
       retractPending = false;
       const target = cid ? streamMsg : null;
+      // ok = answer ran to completion (not stopped, no transport/server
+      // error): only then may a compare continuation fire. Captured BEFORE
+      // finishStream normalizes the stream state.
+      const ok = !aborted && !cid && !stream.error && !streamMsg?.error;
       finishStream(userMsg);
       if (cid && target) {
         // Queued sends wait for the retract + resync to settle so the next
         // send parents onto the re-landed leaf, not the deleted exchange.
         void retractExchange(cid, target).then(() => drainQueue());
       } else {
+        // Continuation (compare pass) first: it claims the single stream
+        // slot, so queued sends re-park in the queue and drain after it.
+        onSettle?.(ok);
         drainQueue(); // settle point: fire any messages queued mid-stream
       }
     }
@@ -619,7 +631,18 @@
     const ph = appendPlaceholder();
     ph.parent_id = userMsg.id; // local id; `meta` reconciles to the server id
     leafId = ph.id;
-    void runStream(send(id, body, makeHandlers(userMsg)), userMsg);
+    // Compare mode: once the chat model's answer lands, re-answer THIS user
+    // turn with the compare model (sibling version, per-turn override).
+    // Skipped when the target is the chat's own model for this turn.
+    const cmp =
+      compareRef &&
+      !(compareRef.provider_id === chat.provider_id && compareRef.model_id === chat.model_id)
+        ? { ...compareRef }
+        : null;
+    const chatAtSend = id;
+    void runStream(send(id, body, makeHandlers(userMsg)), userMsg, (ok) => {
+      if (ok && cmp && id === chatAtSend) compareFromUser(userMsg.id, cmp);
+    });
   }
 
   /**
@@ -649,26 +672,35 @@
     void runStream(regenerate(id, m.id, withClientContext({ search, branch: true }), makeHandlers()));
   }
 
-  /** Compare (OWUI "compare models" inside the chat): answer THIS turn's user
-   *  message again with a different model. Server-side this is the sameUser
-   *  sibling flow — no new user row, the answer lands as another child of the
-   *  anchored user turn (paged with ‹ n/m ›, wordmarked with its producing
-   *  model), and the chat's own model is never mutated. */
-  function compareMsg(m: UIMessage, ref: { provider_id: string; model_id: string }): void {
-    if (!id || stream.active || streamMsg || isLocalId(m.id) || !m.parent_id) return;
+  /**
+   * Compare (OWUI "compare models" inside the chat): re-answer the user turn
+   * anchored at userId with another model. Server-side this is the sameUser
+   * sibling flow — no new user row, the answer lands as another child of the
+   * anchored user turn (paged with ‹ n/m ›, wordmarked with its producing
+   * model), and the chat's own model is never mutated. Single-stream slot
+   * must be free (idle or just settled).
+   */
+  function compareFromUser(userId: string, ref: { provider_id: string; model_id: string }): void {
+    if (!id || stream.active || streamMsg || isLocalId(userId)) return;
     const ph = appendPlaceholder();
-    ph.parent_id = m.parent_id; // sibling under the same user turn
+    ph.parent_id = userId; // sibling under the same user turn
     ph.provider_id = ref.provider_id; // pre-stamp: wordmark shows it while streaming
     ph.model_id = ref.model_id;
     leafId = ph.id;
     void runStream(
       regenerate(
         id,
-        m.parent_id,
+        userId,
         withClientContext({ branch: true, provider_id: ref.provider_id, model_id: ref.model_id }),
         makeHandlers(),
       ),
     );
+  }
+
+  /** Row-level ⇄ entry point: compare from an assistant answer (its parent
+   *  user row is the anchor). */
+  function compareMsg(m: UIMessage, ref: { provider_id: string; model_id: string }): void {
+    if (!isLocalId(m.id) && m.parent_id) compareFromUser(m.parent_id, ref);
   }
 
   /**
@@ -958,6 +990,8 @@
             oneditqueued={editQueued}
             onreorderqueue={reorderQueue}
             ontemporary={(v) => (temporary = v)}
+            compare={compareRef}
+            oncompare={(r) => (compareRef = r)}
           />
         {/if}
       </section>

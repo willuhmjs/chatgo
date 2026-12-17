@@ -99,6 +99,8 @@
     oneditqueued,
     onreorderqueue,
     ontemporary,
+    compare = null,
+    oncompare,
   }: {
     chat: Chat | null | undefined;
     busy?: boolean;
@@ -115,6 +117,9 @@
     oneditqueued?: (index: number) => void;
     onreorderqueue?: (from: number, to: number) => void;
     ontemporary?: (v: boolean) => void;
+    /** compare-with model (ModelPicker ⇄); ChatView owns the state */
+    compare?: { provider_id: string; model_id: string } | null;
+    oncompare?: (ref: { provider_id: string; model_id: string } | null) => void;
   } = $props();
 
   let value = $state('');
@@ -1005,7 +1010,7 @@
           <Plus size={16} />
         </IconButton>
         <!-- model picker: compact trigger anchored at the footer's bottom-left -->
-        <ModelPicker {chat} {onupdated} />
+        <ModelPicker {chat} {onupdated} {compare} {oncompare} />
         <!-- web search: OWUI labeled pill (shows only when the server has a
              SearXNG backend configured — see SearchToggle) -->
         {#if capabilities.search}
