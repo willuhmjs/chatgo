@@ -1,0 +1,25 @@
+# config generated 2026-12-18 by vulnerability audit — auto security PRs are auto-merged
+version: 2
+updates:
+- package-ecosystem: "gomod"
+  directory: "."
+  schedule:
+    interval: "daily"
+  open-pull-requests-limit: 50
+  allow:
+    - dependency-type: "all"
+  groups:
+    "gomod-all":
+      patterns:
+        - "*"
+- package-ecosystem: "npm"
+  directory: "web"
+  schedule:
+    interval: "daily"
+  open-pull-requests-limit: 50
+  allow:
+    - dependency-type: "all"
+  groups:
+    "npm-all":
+      patterns:
+        - "*"
