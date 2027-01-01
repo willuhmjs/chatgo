@@ -17,14 +17,14 @@
     "highlight.js": "^11.13.0",
     "lucide-svelte": "^1.0.1",
     "marked": "^18.4.5",
-    "svelte": "^5.63.0",
+    "svelte": "^5.63.1",
     "svelte-check": "^4.8.2",
     "tailwindcss": "^4.1.10",
     "typescript": "^7.1.2",
     "vite": "^8.4.6"
   },
   "dependencies": {
-    "katex": "^0.19.4",
+    "katex": "^0.19.5",
     "mermaid": "^13.0.0"
   }
 }
